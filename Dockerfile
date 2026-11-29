@@ -14,7 +14,7 @@
 #
 # No config here on purpose: /opt/data is a volume and config lives in git snapshots
 # (scripts/zriz.sh), not in image layers.
-ARG BASE=nousresearch/hermes-agent:v0.23.2@sha256:d6746a084e9341baada483e3d6210444d3c1aeb7c130f0915150065fb2851459
+ARG BASE=nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854
 FROM ${BASE}
 
 USER root
@@ -131,6 +131,8 @@ RUN set -eux; \
 # Навіщо: звичайні DNS-запити провайдер бачить відкритим текстом. ControlD лишається на маці
 # для браузера; контейнер має власний шифрований шлях і не залежить від резолвера хоста.
 # Сервіс s6 — щоб стаб жив до hermes і піднімався сам після падінь (compose dns: 127.0.0.1).
+# У `network_mode: host` :53 займає резолвер хоста — тоді стаб тихо чекає (див. main() у doh_stub.py),
+# а не крашиться в цикл рестартів s6.
 COPY dns/doh_stub.py /opt/hermes-dns/doh_stub.py
 RUN set -eux; \
     chmod 755 /opt/hermes-dns/doh_stub.py; \
