@@ -12,7 +12,7 @@
 Запуск: python3 doh_stub.py [--port 53] [--verbose]
 Стан: /opt/data/cache/doh.state (сюди пише успіх/провал — це читає сторож).
 """
-import json, os, socket, ssl, struct, sys, threading, time
+import errno, json, os, socket, ssl, struct, sys, threading, time
 from pathlib import Path
 
 STATE = Path("/opt/data/cache/doh.state")
@@ -201,18 +201,43 @@ def claim_resolv():
         log(f"не зміг переписати resolv.conf: {type(e).__name__}: {e}")
 
 
+def _bind(port):
+    """Захопити UDP+TCP на 127.0.0.1:port. Обидва — бо DNS ходить і так, і так."""
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    u.bind(("127.0.0.1", port))
+    try:
+        t = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        t.bind(("127.0.0.1", port))
+        t.listen(32)
+    except OSError:
+        u.close()
+        raise
+    return u, t
+
+
 def main():
     port = 53
     verbose = "--verbose" in sys.argv
     if "--port" in sys.argv:
         port = int(sys.argv[sys.argv.index("--port") + 1])
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    u.bind(("127.0.0.1", port))
-    t = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    t.bind(("127.0.0.1", port))
-    t.listen(32)
+    # Порт може бути зайнятий ЗАКОННО: у `network_mode: host` на :53 уже сидить резолвер хоста
+    # (dnsmasq), і тоді stub просто не потрібен. Без цієї гілки s6 перезапускав нас ~1 раз на
+    # секунду з трейсбеком `Address already in use`, забиваючи docker logs. Тихо чекаємо: якщо
+    # порт звільниться — піднімемось самі, без перезапуску контейнера.
+    busy_logged = False
+    while True:
+        try:
+            u, t = _bind(port)
+            break
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            if not busy_logged:
+                log(f"порт {port} зайнятий ({e.strerror}) — stub не потрібен, чекаю тихо")
+                busy_logged = True
+            time.sleep(60)
     # resolv.conf забираємо ЛИШЕ після того, як порт уже слухає: інакше між двома діями є вікно,
     # у якому система резолвить у нікуди (саме так ловили «Could not resolve host» на рестарті).
     claim_resolv()
