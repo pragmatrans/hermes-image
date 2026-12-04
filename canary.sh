@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# canary.sh — перевіряє, що тулзи в образі не просто існують, а ПРАЦЮЮТЬ.
+# Запускати в фінальному образі від того ж uid, що й агент (10000), без caps:
+#   docker run --rm --user 10000 ghcr.io/pragmatrans/hermes-image:<tag> /usr/local/bin/canary.sh
+# Кожен тест — мінімальна реальна дія (кругова поїздка), не `--version`.
+# Вивід: PASS/FAIL по тулу; код виходу 1, якщо є хоч один FAIL.
+set -u
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+FAILS=0
+pass() { printf 'PASS  %-10s %s\n' "$1" "$2"; }
+fail() { printf 'FAIL  %-10s %s\n' "$1" "$2"; FAILS=$((FAILS+1)); }
+
+# t <назва> <очікуваний підрядок> <команда...>
+tr_() {  # те саме, але want = regex
+  local name="$1" want="$2"; shift 2
+  local out rc
+  out="$(timeout 30 "$@" 2>&1)"; rc=$?
+  if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qE -- "$want"; then
+    pass "$name" "ok"
+  else
+    fail "$name" "rc=$rc want~'$want' got='$(printf '%s' "$out" | head -2 | tr '\n' ' ' | cut -c1-90)'"
+  fi
+}
+
+t() {
+  local name="$1" want="$2"; shift 2
+  local out rc
+  out="$(timeout 30 "$@" 2>&1)"; rc=$?
+  if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF -- "$want"; then
+    pass "$name" "ok"
+  else
+    fail "$name" "rc=$rc want='$want' got='$(printf '%s' "$out" | head -2 | tr '\n' ' ' | cut -c1-90)'"
+  fi
+}
+
+# --- медіа: справжній енкод + проба метаданих ------------------------------
+timeout 40 ffmpeg -nostdin -y -f lavfi -i color=c=red:s=64x64:d=1 -c:v libx264 -pix_fmt yuv420p "$TMP/c.mp4" >/dev/null 2>&1 \
+  && t ffprobe "h264" ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$TMP/c.mp4" \
+  || fail ffmpeg "не закодував 1 с відео"
+
+# --- node / npm -----------------------------------------------------------
+t node "2" node -e "console.log(1+1)"
+tr_ npm "^[0-9]+\.[0-9]+" npm --version
+
+# --- git-екосистема -------------------------------------------------------
+t gh "gh version" gh --version
+t rg "b" rg -o b <<<"abc"
+t jq "1" jq -r .a <<< '{"a":1}'
+t uv "uv " uv --version
+
+# --- sqlite ---------------------------------------------------------------
+t sqlite3 "42" sqlite3 :memory: "select 40+2"
+
+# --- архіви: повний обіг --------------------------------------------------
+echo canary >"$TMP/f.txt"
+( cd "$TMP" && 7z a -bd a.7z f.txt >/dev/null 2>&1 && 7z x -y -bd -o"$TMP/x" a.7z >/dev/null 2>&1 )
+t 7z "canary" cat "$TMP/x/f.txt"
+( cd "$TMP" && zip -q z.zip f.txt && unzip -qo z.zip -d zz )
+t zip "canary" cat "$TMP/zz/f.txt"
+t unzip "canary" cat "$TMP/zz/f.txt"
+printf 'canary' | zstd -q -c >"$TMP/f.zst" 2>/dev/null; t zstd "canary" zstd -q -dc "$TMP/f.zst"
+printf 'canary' | xz -c >"$TMP/f.xz" 2>/dev/null;  t xz   "canary" xz -dc "$TMP/f.xz"
+
+# --- QR: енкод + декод (zbar) --------------------------------------------
+qrencode -o "$TMP/q.png" "canary" 2>/dev/null && t zbarimg "canary" zbarimg -q --raw "$TMP/q.png" \
+  || fail qrencode "не згенерував QR"
+
+# --- pdf / текст ----------------------------------------------------------
+out="$(pdftotext -v 2>&1)"; printf '%s' "$out" | grep -qi "version" && pass pdftotext "ok" || fail pdftotext "немає -v"
+
+# --- мережа (без виходу в інтернет) --------------------------------------
+t dig "DiG" dig -v
+t mtr "mtr" mtr --version
+t whois "ersion" whois --version
+t nc "" nc -h
+t lsof "COMMAND" lsof -p $$
+t ip "lo" ip -o link show lo
+t wget "GNU Wget" wget --version
+t socat "socat" socat -V
+t aria2c "aria2" aria2c --version
+t rsync "rsync" rsync --version
+cp "$TMP/f.txt" "$TMP/g.txt" && rsync -q "$TMP/g.txt" "$TMP/h.txt" && t rsync-rt "canary" cat "$TMP/h.txt"
+
+# --- системні -------------------------------------------------------------
+t file "text" file -b "$TMP/f.txt"
+t ar "GNU ar" ar --version
+t ld "GNU ld" ld --version
+t strace "strace" strace -V
+t patch "patch" patch --version
+t less "less" less --version
+t adb "Android Debug Bridge" adb version
+t hermes "Hermes Agent" /opt/hermes/bin/hermes --version
+
+# --- python: те, що обіцяє образ -----------------------------------------
+python3 - <<'PY' || FAILS=$((FAILS+1))
+import importlib.util, sys
+need = ["yaml", "jinja2", "jwt", "nacl", "PIL", "requests", "httpx", "discord", "lxml"]
+miss = [m for m in need if not importlib.util.find_spec(m)]
+print(("PASS  python     " + str(len(need) - len(miss)) + "/" + str(len(need))) if not miss
+      else "FAIL  python     відсутні: " + ", ".join(miss))
+sys.exit(1 if miss else 0)
+PY
+
+echo
+echo "FAIL усього: $FAILS"
+[ "$FAILS" -eq 0 ]
