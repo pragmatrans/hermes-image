@@ -102,3 +102,10 @@ jobs:
           test -s /etc/hermes-tools.txt && head -3 /etc/hermes-tools.txt
           /opt/hermes/bin/hermes --version
           SH
+
+      - name: Canary — кожен тул справжньою дією, від uid 10000 (${{ matrix.platform }})
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/${{ github.repository }}:${{ needs.build.outputs.tag }}"
+          docker run --rm --platform "${{ matrix.platform }}" --user 10000 \
+            --security-opt no-new-privileges --entrypoint /bin/bash "$IMG" /usr/local/bin/canary.sh

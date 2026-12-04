@@ -133,6 +133,10 @@ RUN set -eux; \
 # Сервіс s6 — щоб стаб жив до hermes і піднімався сам після падінь (compose dns: 127.0.0.1).
 # У `network_mode: host` :53 займає резолвер хоста — тоді стаб тихо чекає (див. main() у doh_stub.py),
 # а не крашиться в цикл рестартів s6.
+# Self-test: кожен тул перевіряється справжньою дією (див. canary.sh), у CI — від uid 10000.
+COPY canary.sh /usr/local/bin/canary.sh
+RUN chmod 0755 /usr/local/bin/canary.sh
+
 COPY dns/doh_stub.py /opt/hermes-dns/doh_stub.py
 RUN set -eux; \
     chmod 755 /opt/hermes-dns/doh_stub.py; \
