@@ -84,7 +84,7 @@ RUN set -eux; \
 # because the next session finds out halfway through a task.
 # sqlite3 перевіряємо РЕАЛЬНИМ запитом: --version мовчить, коли ABI бібліотеки не той.
 RUN set -eux; \
-    for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq yq py-spy \
+    for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq \
              unzip 7z nc rsync file patch xxd tcpdump \
              ip ss dig whois traceroute mtr lsof socat zip zstd xz strings adb aria2c wget; do \
         command -v "$b" >/dev/null || { echo "MISSING: $b"; exit 1; }; \
