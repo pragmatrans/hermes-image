@@ -81,6 +81,14 @@ t aria2c "aria2" aria2c --version
 t rsync "rsync" rsync --version
 cp "$TMP/f.txt" "$TMP/g.txt" && rsync -q "$TMP/g.txt" "$TMP/h.txt" && t rsync-rt "canary" cat "$TMP/h.txt"
 
+# --- tools13 --------------------------------------------------------------
+t xxd "68656c6c6f" bash -c 'printf hello | xxd -p'
+t yq "1" yq -r .a <<< '{"a":1}'
+t py-spy "py-spy" py-spy --version
+# tcpdump: перевіряємо, що капа NET_RAW легітимно стоїть на бінарнику (у bounding set вона є,
+# cap_add не потрібен). Реальний capture залежить від трафіку — тому тут саме капа.
+t tcpdump-cap "cap_net_raw" getcap /usr/bin/tcpdump
+
 # --- системні -------------------------------------------------------------
 t file "text" file -b "$TMP/f.txt"
 t ar "GNU ar" ar --version
@@ -94,7 +102,7 @@ t hermes "Hermes Agent" /opt/hermes/bin/hermes --version
 # --- python: те, що обіцяє образ -----------------------------------------
 python3 - <<'PY' || FAILS=$((FAILS+1))
 import importlib.util, sys
-need = ["yaml", "jinja2", "jwt", "nacl", "PIL", "requests", "httpx", "discord", "lxml"]
+need = ["ruamel.yaml", "jinja2", "jwt", "nacl", "PIL", "requests", "httpx", "discord", "lxml"]
 miss = [m for m in need if not importlib.util.find_spec(m)]
 print(("PASS  python     " + str(len(need) - len(miss)) + "/" + str(len(need))) if not miss
       else "FAIL  python     відсутні: " + ", ".join(miss))
