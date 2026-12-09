@@ -91,10 +91,10 @@ jobs:
           docker pull --platform "$PLAT" "$IMG"
           docker run --rm -i --platform "$PLAT" --entrypoint /bin/sh "$IMG" <<'SH'
           set -e
-          for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq python3; do
+          for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq python3 xxd yq py-spy tcpdump; do
             command -v "$b" >/dev/null || { echo "MISSING: $b"; exit 1; }
           done
-          python3 -c 'import yaml; print("pyyaml", yaml.__version__)'
+          python3 -c 'import ruamel.yaml; print("ruamel.yaml ok")'
           git lfs version
           test "$(sqlite3 :memory: 'select 42')" = "42"   # --version мовчить про ABI-mismatch
           test "$(pdftotext -v 2>&1 | head -1 | cut -d' ' -f3)" != ""

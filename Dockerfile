@@ -14,7 +14,7 @@
 #
 # No config here on purpose: /opt/data is a volume and config lives in git snapshots
 # (scripts/zriz.sh), not in image layers.
-ARG BASE=nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854
+ARG BASE=nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
 FROM ${BASE}
 
 USER root
@@ -22,6 +22,12 @@ USER root
 ARG BASE
 ARG GH_VERSION=2.102.0
 ARG JQ_VERSION=1.7.1
+ARG YQ_VERSION=4.54.3
+ARG YQ_SHA_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+ARG PYSPY_VERSION=0.4.4
+ARG PYSPY_SHA_AMD64=286a9ab113d255ffc10bf7e7fe2ae78c82d0dedb95259888e72935cdbd8f41d2
+ARG PYSPY_SHA_ARM64=a91503bfd625a8ebb304f02ebfe34dd8a5e9873043e6e39138d310840cec18cb
 ARG BUILD_TAG=dev
 
 # gh + jq: installed by hand after every migration before this image existed.
@@ -37,32 +43,27 @@ RUN set -eux; \
     gh --version; jq --version
 
 # Tool layer: each of these was a manual install inside a live container at least once.
-#   pyyaml        — our scripts parse config.yaml; neither the venv python nor the
-#                   distro one had a yaml module (we hit that twice in one week).
 #   poppler-utils — pdftotext for reading PDFs without a Python stack
 #   zbar-tools    — zbarimg: we verify QR codes we generate (WireGuard profile)
 #   qrencode      — generate QR codes (same WireGuard case)
 #   git-lfs       — Asuswrt-Merlin trees and vendor blobs use LFS
 #   sqlite3       — ad-hoc inspection of state.db without writing a Python one-liner
-# pyyaml: `python3` in this image IS /opt/hermes/.venv/bin/python3, and that venv ships
-# without pip (created by uv). So: system python3-yaml for the distro interpreter, then
-# bootstrap pip into the venv (get-pip) and install the cp314 wheel there — installing
-# into Debian's dist-packages would be invisible to the venv Python.
+#   xxd           — магічні байти прошивок/архівів без python3 -c на кожен чох (tools13)
+#   tcpdump       — «хто стукає»/«DNS бреше» пакетним доказом (tools13); капа NET_RAW є в
+#                   bounding set, тому працює через setcap, без cap_add у compose
+# pyyaml БІЛЬШЕ НЕ СТАВИМО: починаючи з 1.0.0 venv «sealed» і pip у ньому немає, а весь наш код
+# давно читає YAML через ruamel.yaml (він у 1.0.0 — core-залежність). Перевірено: жоден наш скрипт
+# не робить `import yaml`.
 RUN set -eux; \
     apt-get -o Acquire::Retries=3 update; \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-        poppler-utils zbar-tools qrencode git-lfs sqlite3 python3-yaml \
+        poppler-utils zbar-tools qrencode git-lfs sqlite3 xxd tcpdump \
         unzip 7zip netcat-openbsd rsync file patch less strace \
         iproute2 bind9-dnsutils whois traceroute mtr-tiny lsof socat zip zstd xz-utils \
         binutils adb libopus0 libsodium23 aria2 wget; \
     rm -rf /var/lib/apt/lists/*; \
-    /opt/hermes/.venv/bin/python -m ensurepip --default-pip >/dev/null 2>&1 || true; \
-    if ! /opt/hermes/.venv/bin/python -m pip --version >/dev/null 2>&1; then \
-        curl -fsSL https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py; \
-        /opt/hermes/.venv/bin/python /tmp/get-pip.py --no-cache-dir; \
-        rm -f /tmp/get-pip.py; \
-    fi; \
-    /opt/hermes/.venv/bin/python -m pip install --no-cache-dir pyyaml
+    setcap cap_net_raw=eip /usr/bin/tcpdump; \
+    getcap /usr/bin/tcpdump
 
 # sqlite3 CLI needs a shim: Debian's binary is built against libsqlite3 3.46, but the base image
 # carries a newer libsqlite3 (3.53, built for Python) in /usr/local/lib, which the loader picks
@@ -83,12 +84,12 @@ RUN set -eux; \
 # because the next session finds out halfway through a task.
 # sqlite3 перевіряємо РЕАЛЬНИМ запитом: --version мовчить, коли ABI бібліотеки не той.
 RUN set -eux; \
-    for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq \
-             unzip 7z nc rsync file patch \
+    for b in pdftotext zbarimg qrencode git-lfs sqlite3 gh jq yq py-spy \
+             unzip 7z nc rsync file patch xxd tcpdump \
              ip ss dig whois traceroute mtr lsof socat zip zstd xz strings adb aria2c wget; do \
         command -v "$b" >/dev/null || { echo "MISSING: $b"; exit 1; }; \
     done; \
-    python3 -c 'import yaml; print("pyyaml", yaml.__version__)'; \
+    python3 -c 'import ruamel.yaml as y; print("ruamel.yaml ok")'; \
     sqlite3 :memory: 'select 42' | grep -qx 42; \
     git lfs version; pdftotext -v 2>&1 | head -1 || true; \
     unzip -v | head -1; 7z | head -3 | tail -1; nc -h 2>&1 | head -1 || true; \
@@ -121,11 +122,32 @@ RUN set -eux; \
 # Замість патчу — нагляд: cron-audit (кожні 30 хв) повідомляє, якщо jobs.json не читається.
 # Старий патч лежить у patches/attic/ — на випадок повернення на 0.22.x.
 
-# uv-cache — 459 МБ мертвої ваги з базового образу: бінарника `uv` у PATH немає, отже цей кеш
-# ніколи не використовується. Знайдено братом під час огляду tools9 зсередини.
+# uv-cache у 1.0.0 — НЕ видаляємо: там це seed, який pm зливає в $HERMES_HOME/cache/uv
+# (у 0.23.5 це був 459 МБ мертвої ваги, бо `uv` не було в PATH; тепер це робочий кеш).
+
+# tools13: бінарники, які ми вже ставили руками посеред задачі (docs/tools13-wishlist.md).
+# Усі — статичні, з піном версії та sha256; у sealed venv 1.0.0 ми свідомо нічого не ставимо
+# (pip там немає, і це навмисно).
+#   yq      — jobs.json/config.yaml/compose без `python3 -c` на кожну перевірку
+#   py-spy  — стек завислого ходу без рестарту; attach до ЧУЖОГО pid вимагає SYS_PTRACE (немає),
+#             реальна межа — `py-spy record -- <своя дитина>`; пакет беремо, обіцянку не даємо
 RUN set -eux; \
-    rm -rf /opt/hermes/uv-cache; \
-    test ! -e /opt/hermes/uv-cache
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        amd64) YQ_SHA="${YQ_SHA_AMD64}"; PS_SHA="${PYSPY_SHA_AMD64}"; \
+               PS_WHL="py_spy-${PYSPY_VERSION}-py2.py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl" ;; \
+        arm64) YQ_SHA="${YQ_SHA_ARM64}"; PS_SHA="${PYSPY_SHA_ARM64}"; \
+               PS_WHL="py_spy-${PYSPY_VERSION}-py2.py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl" ;; \
+        *) echo "unsupported arch $arch"; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${arch}"; \
+    echo "${YQ_SHA}  /tmp/yq" | sha256sum -c -; \
+    install -m 0755 /tmp/yq /usr/local/bin/yq; rm -f /tmp/yq; \
+    curl -fsSL -o /tmp/pyspy.whl "https://github.com/benfred/py-spy/releases/download/v${PYSPY_VERSION}/${PS_WHL}"; \
+    echo "${PS_SHA}  /tmp/pyspy.whl" | sha256sum -c -; \
+    unzip -p /tmp/pyspy.whl 'py_spy-*.data/scripts/py-spy' > /usr/local/bin/py-spy; \
+    chmod 0755 /usr/local/bin/py-spy; rm -f /tmp/pyspy.whl; \
+    yq --version; py-spy --version
 
 # DoH-стаб: локальний DNS (127.0.0.1:53), що ходить до провайдерів по HTTPS.
 # Навіщо: звичайні DNS-запити провайдер бачить відкритим текстом. ControlD лишається на маці
@@ -163,13 +185,14 @@ RUN set -eux; \
       echo; \
       echo "== dpkg (ops tools) =="; \
       dpkg-query -W -f='${Package} ${Version}\n' \
-          poppler-utils zbar-tools qrencode git-lfs sqlite3 python3-yaml unzip 7zip \
+          poppler-utils zbar-tools qrencode git-lfs sqlite3 xxd tcpdump unzip 7zip \
           netcat-openbsd rsync file patch less strace iproute2 bind9-dnsutils whois traceroute mtr-tiny \
           lsof socat zip zstd xz-utils binutils adb libopus0 libsodium23 aria2 wget \
           2>/dev/null || true; \
       echo; \
       echo "== python venv =="; \
-      /opt/hermes/.venv/bin/python -m pip freeze 2>/dev/null | sort || true; \
+      /opt/hermes/.venv/bin/python -m pip freeze 2>/dev/null | sort \
+        || uv pip list --python /opt/hermes/.venv/bin/python 2>/dev/null | sort || true; \
       echo; \
       echo "== local patches =="; \
       echo; \
