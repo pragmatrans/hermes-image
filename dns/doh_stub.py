@@ -25,12 +25,19 @@ PROVIDERS = [
 # Bootstrap: якщо імені провайдера немає в /etc/hosts, беремо ці адреси (куряче-яйце: DoH не може
 # резолвити сам себе через DNS, який ми ж і замінюємо).
 BUILTIN = {"one.one.one.one": "1.1.1.1", "dns.quad9.net": "9.9.9.9", "dns.google": "8.8.8.8"}
+# Внутрішні імена Docker (host.docker.internal, імена контейнерів, *.internal) резолвить лише
+# вбудований резолвер 127.0.0.11 — у DoH їх немає. Після того як ми забрали resolv.conf собі,
+# саме через це «висів» тунель реанімації: host.docker.internal перестав резолвитись.
+DOCKER_DNS = ("127.0.0.11", 53)
+INTERNAL_SUFFIXES = (".internal", ".local", ".localhost", ".docker")
 CACHE_TTL = 300
-TIMEOUT = 4.0
+CACHE_TTL_NEG = 30
+TIMEOUT = 2.5          # 3 провайдери × 2.5 с = 7.5 с, влазить у glibc-бюджет з resolv.conf (8 с)
 
 _cache = {}          # ключ: (qname, qtype) -> (до якого часу, wire-відповідь)
 _lock = threading.Lock()
 _primary = [0]       # індекс провайдера, який спрацював останнім
+_docker_skip = [0.0]  # до якого часу не чіпати 127.0.0.11 (на host-network його немає)
 
 
 def log(msg):
@@ -68,7 +75,10 @@ def query_key(pkt):
 def doh_request(pkt, host, path):
     """POST wire-запиту на DoH. TLS з SNI = ім'я провайдера, зʼєднання за адресою з /etc/hosts."""
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False           # адреса беремо з /etc/hosts, імʼя — для SNI
+    # Імʼя в сертифікаті ПЕРЕВІРЯЄМО: з'єднання йде на IP з BUILTIN, але server_hostname=host,
+    # тож ланцюжок і SAN звіряються з правильним імʼям. Раніше тут стояло False — і будь-який
+    # валідний сертифікат (не той хост) проходив перевірку.
+    ctx.check_hostname = True
     ctx.verify_mode = ssl.CERT_REQUIRED
     addr = BUILTIN.get(host, host)
     raw = socket.create_connection((addr, 443), timeout=TIMEOUT)
@@ -97,6 +107,58 @@ def doh_request(pkt, host, path):
     return body
 
 
+def is_internal(name):
+    """Імʼя, яке знає лише Docker (host.docker.internal, імена контейнерів, *.internal/.local)."""
+    n = (name or "").rstrip(".").lower()
+    return bool(n) and ("." not in n or n.endswith(INTERNAL_SUFFIXES))
+
+
+def docker_request(pkt):
+    """Спитати вбудований резолвер Docker. Немає його (network_mode: host) — виняток, і йдемо в DoH."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.5)
+    try:
+        s.sendto(pkt, DOCKER_DNS)
+        return s.recvfrom(4096)[0]
+    finally:
+        s.close()
+
+
+def answer_ttl(body):
+    """Скільки тримати відповідь: мінімальний TTL із записів, негативні — коротко.
+
+    Фіксовані 300 с тримали застарілий запис і, гірше, кешували NXDOMAIN на 5 хвилин —
+    під час мережевих збоїв це виглядало як «домен зник».
+    """
+    try:
+        rcode = body[3] & 0x0F
+        an = struct.unpack("!H", body[6:8])[0]
+        if rcode or not an:
+            return CACHE_TTL_NEG
+        i = 12
+        while body[i]:
+            i += 1 + body[i]
+        i += 5
+        ttls = []
+        for _ in range(an):
+            if i >= len(body):
+                break
+            if body[i] & 0xC0 == 0xC0:
+                i += 2
+            else:
+                while body[i]:
+                    i += 1 + body[i]
+                i += 1
+            typ, _cls, ttl, rdlen = struct.unpack("!HHIH", body[i:i + 10])
+            i += 10
+            if typ in (1, 2, 5, 6, 15, 16, 28, 33, 35):
+                ttls.append(ttl)
+            i += rdlen
+        return max(CACHE_TTL_NEG, min(CACHE_TTL, min(ttls))) if ttls else CACHE_TTL
+    except Exception:
+        return CACHE_TTL
+
+
 def resolve(pkt):
     key = query_key(pkt)
     now = time.time()
@@ -108,6 +170,16 @@ def resolve(pkt):
             resp[0:2] = pkt[0:2]        # той самий transaction id
             state(True, "cache")
             return bytes(resp), "cache"
+    if key and is_internal(key[0]) and time.time() >= _docker_skip[0]:
+        try:
+            body = docker_request(pkt)
+            state(True, "docker-dns")
+            return body, "docker-dns"
+        except Exception as e:
+            # немає 127.0.0.11 (network_mode: host) — не стукаємо туди 10 хв, інакше кожне
+            # внутрішнє імʼя платить 1.5 с таймауту
+            _docker_skip[0] = time.time() + 600
+            log(f"docker-dns мовчить на {key[0]} ({type(e).__name__}) — 10 хв питаю DoH")
     order = list(range(len(PROVIDERS)))
     start = _primary[0]
     order = order[start:] + order[:start]
@@ -119,7 +191,7 @@ def resolve(pkt):
             _primary[0] = idx
             if key:
                 with _lock:
-                    _cache[key] = (time.time() + CACHE_TTL, body)
+                    _cache[key] = (time.time() + answer_ttl(body), body)
             state(True, host)
             return body, host
         except Exception as e:
@@ -186,15 +258,17 @@ def claim_resolv():
         cur = RESOLV.read_text() if RESOLV.exists() else ""
     except Exception:
         return
-    if "nameserver 127.0.0.1" in cur and "doh-stub" in cur:
+    if "nameserver 127.0.0.1" in cur and "doh-stub" in cur and "timeout:8" in cur:
         return
     try:
         if not RESOLV_BAK.exists() and cur:
             RESOLV_BAK.write_text(cur)
+        # timeout:8 attempts:1 — glibc за замовчуванням чекає 5 с×2 і здається раніше, ніж стаб
+        # встигає перебрати трьох провайдерів; бюджет 8 с ≥ 3×2.5 с.
         RESOLV.write_text(
             "# Керується doh-stub (Hermes): DNS іде по HTTPS, а не відкритим текстом.\n"
             "# Оригінал Docker: /etc/resolv.conf.docker.bak\n"
-            "nameserver 127.0.0.1\noptions ndots:0\n"
+            "nameserver 127.0.0.1\noptions ndots:0 timeout:8 attempts:1\n"
         )
         log("resolv.conf → nameserver 127.0.0.1")
     except Exception as e:
