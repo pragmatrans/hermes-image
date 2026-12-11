@@ -18,12 +18,15 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write        # потрібне для атестації походження (sigstore/OIDC)
+  attestations: write    # без цього GitHub не прийме атестацію
 
 jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -50,6 +53,7 @@ jobs:
           echo "building: $tag"
 
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -62,8 +66,31 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.tag }}
             ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.date }}
+          # SLSA-походження всередині образу + збоку від нього
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Атестація походження в сховищі GitHub: саме її перевіряє rollout на хостах.
+      # Без неї «наш образ» тримався лише на тезі — а тег перезаписується будь-ким
+      # із правом пушу в пакет.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      # Та сама перевірка, яку зробить image-rollout.sh перед пересидкою.
+      - name: Перевірка атестації (як на хості)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}" \
+            --repo "${{ github.repository }}"
+          echo "атестація валідна: ${{ steps.build.outputs.digest }}"
 
   # Runtime smoke on BOTH architectures: the tool layer is verified at build time, but only
   # running the image proves the entrypoint is alive. arm64 давно не перевірявся, а саме на ньому
