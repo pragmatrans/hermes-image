@@ -14,7 +14,7 @@
 #
 # No config here on purpose: /opt/data is a volume and config lives in git snapshots
 # (scripts/zriz.sh), not in image layers.
-ARG BASE=nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
+ARG BASE=nousresearch/hermes-agent:v1.0.2@sha256:08cb9e4a747055943ab6e7d9c3940c1a622cd032e7bf2f0c63cf9afcb080158a
 FROM ${BASE}
 
 USER root
@@ -160,14 +160,33 @@ COPY canary.sh /usr/local/bin/canary.sh
 RUN chmod 0755 /usr/local/bin/canary.sh
 
 COPY dns/doh_stub.py /opt/hermes-dns/doh_stub.py
+COPY scripts/verify-image-tools.sh /usr/local/bin/verify-image-tools.sh
+COPY scripts/hermes-image-info /usr/local/bin/hermes-image-info
 RUN set -eux; \
-    chmod 755 /opt/hermes-dns/doh_stub.py; \
+    chmod 755 /opt/hermes-dns/doh_stub.py /usr/local/bin/verify-image-tools.sh /usr/local/bin/hermes-image-info; \
     mkdir -p /etc/s6-overlay/s6-rc.d/doh-stub/dependencies.d; \
     printf 'longrun\n' > /etc/s6-overlay/s6-rc.d/doh-stub/type; \
     printf '#!/command/with-contenv sh\nexec python3 /opt/hermes-dns/doh_stub.py\n' > /etc/s6-overlay/s6-rc.d/doh-stub/run; \
     chmod 755 /etc/s6-overlay/s6-rc.d/doh-stub/run; \
     : > /etc/s6-overlay/s6-rc.d/user/contents.d/doh-stub; \
     python3 -c 'import ast; ast.parse(open("/opt/hermes-dns/doh_stub.py").read()); print("doh_stub: ast ok")'
+
+# Стаб мусить піднятись ДО hermes: інакше gateway стартує раніше, ніж зʼявиться 127.0.0.1:53,
+# і ловить «Temporary failure in name resolution» (у VPS-брата — 588 рядків, на маку 2× на старт).
+# Якщо апстрім перейменує сервіс — падаємо на збірці, а не тихо отримуємо те саме вікно.
+RUN set -eux; \
+    test -d /etc/s6-overlay/s6-rc.d/main-hermes || { \
+      echo "s6: немає сервісу main-hermes — апстрім змінив layout, онови залежність" >&2; exit 1; }; \
+    mkdir -p /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d; \
+    : > /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub; \
+    test -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub
+
+# Місце для бібліотек, яких немає в sealed venv 1.x: ставимо `uv pip install --target /opt/hermes/pylib`,
+# скрипти скілів додають цю теку в sys.path ЛИШЕ якщо вона існує. Порожня — нічого не тягне.
+RUN mkdir -p /opt/hermes/pylib
+
+# Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
+RUN /usr/local/bin/verify-image-tools.sh
 
 # Inventory layer: what exactly is inside, in a form you can diff between two tags.
 LABEL org.opencontainers.image.title="hermes-image" \
