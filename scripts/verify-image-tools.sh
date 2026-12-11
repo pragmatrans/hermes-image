@@ -12,7 +12,7 @@ poppler-utils:pdftotext
 zbar-tools:zbarimg
 qrencode:qrencode
 sqlite3:sqlite3
-vim-common:xxd
+xxd:xxd
 tcpdump:tcpdump
 git-lfs:git-lfs
 unzip:unzip
@@ -42,15 +42,10 @@ for pair in $pairs; do
 done
 
 # --- регресійні проби: фіксують саме ті випадки, де тест брехав ---
-# strings: рядки коротші за 4 символи не друкуються
+# strings: рядки коротші за 4 символи не друкуються.
+# Порівнюємо рівно весь вивід: 'abc' є підрядком 'abcdefgh', тому пошук підрядка тут брехав.
 out=$(printf 'abc\nabcdefgh\n' | strings)
-case "$out" in
-  *abcdefgh*) : ;;
-  *) echo "✖ strings не надрукував довгий рядок"; fail=1 ;;
-esac
-case "$out" in
-  *abc*) echo "✖ strings надрукував рядок коротший за 4 символи"; fail=1 ;;
-esac
+[ "$out" = "abcdefgh" ] || { echo "✖ strings: очікували рівно 'abcdefgh', отримали '$out'"; fail=1; }
 
 # diff: rc=1 = «є різниця», і це УСПІХ проби, а не збій
 a=$(mktemp) || a=/tmp/.vit-a; b=$(mktemp) || b=/tmp/.vit-b
