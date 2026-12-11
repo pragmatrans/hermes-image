@@ -109,6 +109,13 @@ print(("PASS  python     " + str(len(need) - len(miss)) + "/" + str(len(need))) 
 sys.exit(1 if miss else 0)
 PY
 
+# Пари «пакет → бінарник» + проби на проби (окремий скрипт, щоб не тримати дві копії логіки)
+if /usr/local/bin/verify-image-tools.sh >/dev/null 2>&1; then
+  echo "PASS  tools      пара/проби ok"
+else
+  echo "FAIL  tools      verify-image-tools.sh"; FAILS=$((FAILS+1))
+fi
+
 echo
 echo "FAIL усього: $FAILS"
 [ "$FAILS" -eq 0 ]

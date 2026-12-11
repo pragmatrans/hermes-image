@@ -1,0 +1,28 @@
+#!/bin/sh
+# Один виклик замість трьох: тег, база, інвентар, стан наших патчів/DNS-стаба.
+set -u
+T=/etc/hermes-tools.txt
+
+tag=$(sed -n 's/^# build tag: *//p' "$T" 2>/dev/null | head -1)
+base=$(sed -n 's/^# base: *//p' "$T" 2>/dev/null | head -1)
+ver=$(/opt/hermes/bin/hermes --version 2>/dev/null | head -1)
+dpkg_n=$(sed -n '/== dpkg/,/^$/p' "$T" 2>/dev/null | grep -c ' ')
+py_n=$(sed -n '/== python venv/,/== local patches/p' "$T" 2>/dev/null | grep -c '==')
+
+if [ -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub ]; then
+  dep="є"
+else
+  dep="НЕМА (DNS-вікно на старті)"
+fi
+if [ -d /opt/hermes/pylib ]; then pylib="є ($(ls -1 /opt/hermes/pylib 2>/dev/null | wc -l) файлів)"; else pylib="нема"; fi
+
+cat <<EOF
+образ:      ${tag:-?}
+база:       ${base:-?}
+hermes:     ${ver:-?}
+пакетів:    ${dpkg_n:-?} (dpkg-інвентар)
+pylib:      $pylib
+s6 dep:     main-hermes → doh-stub: $dep
+doh-stub:   $(test -x /opt/hermes-dns/doh_stub.py && echo "на місці" || echo "НЕМАЄ")
+інвентар:   $T
+EOF

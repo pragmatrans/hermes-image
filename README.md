@@ -66,6 +66,43 @@ Point `image:` in `docker-compose.yml` **піненним** тегом (`…:v0.
 `docker compose up -d`. Деплой — завжди піненним тегом: `latest` рухається сам і одного дня
 принесе іншу базу.
 
+### Шаблон compose (з двома пастками, на які вже наступали)
+
+```yaml
+services:
+  hermes-agent:
+    # тег і дайджест: тег читається людиною, дайджест не дає підмінити вміст
+    image: ghcr.io/pragmatrans/hermes-image:v1.0.2-tools14@sha256:<digest>
+    container_name: hermes-agent
+    restart: on-failure:3
+    ulimits:
+      nofile: { soft: 16384, hard: 16384 }
+    volumes:
+      - ./data:/opt/data          # конфіг, скіли, cron, сесії — тільки тут
+      # НЕ на bind-mount, якщо хост — Docker Desktop (virtiofs): там `hermes plugins install`
+      # падає [Errno 9] Bad file descriptor. На fuse ці дві теки мають бути на volume.
+      - hermes_plugins:/opt/data/plugins
+      - hermes_cron:/opt/data/cron
+    environment:
+      - HERMES_DASHBOARD=1
+      - TZ=Europe/Kyiv
+    command: gateway run
+
+volumes:
+  hermes_plugins:
+  hermes_cron:
+```
+
+**`no-new-privileges` і `tcpdump`**: у канарці `tcpdump` перевіряється лише `getcap`, бо з
+`--security-opt no-new-privileges` file-cap `cap_net_raw` не діє. Якщо в compose стоїть ця
+опція — захоплення трафіку в контейнері **не працює**, і це нормально: не вмикай її «щоб
+працювало», вмикай обізнано.
+
+**Бібліотеки поза sealed venv (1.x)**: у 1.x `pip` у venv немає. Коли скілу потрібна
+бібліотека, її ставлять у шар `uv pip install --target /opt/hermes/pylib`, а скрипт робить
+`sys.path.insert(0, "/opt/hermes/pylib")` **лише якщо тека існує**. Порожня тека нічого не
+тягне; назви й версії — рядком у `/etc/hermes-tools.txt`.
+
 > Історично мак тягнув локальний аліас `nousresearch/hermes-agent:local-<версія>` (так було в
 > старому compose). 2026-11-16 мак перейшов на прямий тег реєстру; `local-v0.22.7` лишився
 > на диску як відкат.
