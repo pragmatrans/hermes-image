@@ -5,6 +5,8 @@ T=/etc/hermes-tools.txt
 
 tag=$(sed -n 's/^# build tag: *//p' "$T" 2>/dev/null | head -1)
 base=$(sed -n 's/^# base: *//p' "$T" 2>/dev/null | head -1)
+commit=$(sed -n 's/^# build commit: *//p' "$T" 2>/dev/null | head -1)
+built=$(sed -n 's/^# built at: *//p' "$T" 2>/dev/null | head -1)
 ver=$(/opt/hermes/bin/hermes --version 2>/dev/null | head -1)
 dpkg_n=$(sed -n '/== dpkg/,/^$/p' "$T" 2>/dev/null | grep -c ' ')
 py_n=$(sed -n '/== python venv/,/== local patches/p' "$T" 2>/dev/null | grep -c '==')
@@ -19,6 +21,7 @@ if [ -d /opt/hermes/pylib ]; then pylib="є ($(ls -1 /opt/hermes/pylib 2>/dev/nu
 cat <<EOF
 образ:      ${tag:-?}
 база:       ${base:-?}
+збірка:     ${commit:-?} (${built:-?})
 hermes:     ${ver:-?}
 пакетів:    ${dpkg_n:-?} (dpkg-інвентар)
 pylib:      $pylib
