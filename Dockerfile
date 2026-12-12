@@ -29,6 +29,8 @@ ARG PYSPY_VERSION=0.4.4
 ARG PYSPY_SHA_AMD64=286a9ab113d255ffc10bf7e7fe2ae78c82d0dedb95259888e72935cdbd8f41d2
 ARG PYSPY_SHA_ARM64=a91503bfd625a8ebb304f02ebfe34dd8a5e9873043e6e39138d310840cec18cb
 ARG BUILD_TAG=dev
+ARG BUILD_COMMIT=unknown
+ARG BUILD_DATE=unknown
 
 # gh + jq: installed by hand after every migration before this image existed.
 RUN set -eux; \
@@ -162,8 +164,9 @@ RUN chmod 0755 /usr/local/bin/canary.sh
 COPY dns/doh_stub.py /opt/hermes-dns/doh_stub.py
 COPY scripts/verify-image-tools.sh /usr/local/bin/verify-image-tools.sh
 COPY scripts/hermes-image-info /usr/local/bin/hermes-image-info
+COPY scripts/post-deploy-check.sh /usr/local/bin/post-deploy-check.sh
 RUN set -eux; \
-    chmod 755 /opt/hermes-dns/doh_stub.py /usr/local/bin/verify-image-tools.sh /usr/local/bin/hermes-image-info; \
+    chmod 755 /opt/hermes-dns/doh_stub.py /usr/local/bin/verify-image-tools.sh /usr/local/bin/hermes-image-info /usr/local/bin/post-deploy-check.sh; \
     mkdir -p /etc/s6-overlay/s6-rc.d/doh-stub/dependencies.d; \
     printf 'longrun\n' > /etc/s6-overlay/s6-rc.d/doh-stub/type; \
     printf '#!/command/with-contenv sh\nexec python3 /opt/hermes-dns/doh_stub.py\n' > /etc/s6-overlay/s6-rc.d/doh-stub/run; \
@@ -180,6 +183,16 @@ RUN set -eux; \
     mkdir -p /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d; \
     : > /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub; \
     test -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub
+
+# LocalUI (:8787) живе на томі, не в образі, тому сервіс не longrun, а oneshot-хук:
+# на старті контейнера кличемо канонічний сторож зі тому (єдине джерело правди) і одразу
+# відчіплюємось — інакше s6 чекав би до 45 с і затримував gateway. Без коду на томі — тихо виходимо.
+RUN set -eux; \
+    mkdir -p /etc/s6-overlay/s6-rc.d/localui-boot; \
+    printf 'oneshot\n' > /etc/s6-overlay/s6-rc.d/localui-boot/type; \
+    printf '#!/command/with-contenv sh\n[ -x /opt/data/projects/hermes-localui/scripts/watchdog.sh ] || exit 0\nsetsid --fork sh -c "bash /opt/data/projects/hermes-localui/scripts/watchdog.sh >/dev/null 2>&1" </dev/null\nexit 0\n' > /etc/s6-overlay/s6-rc.d/localui-boot/up; \
+    chmod 755 /etc/s6-overlay/s6-rc.d/localui-boot/up; \
+    : > /etc/s6-overlay/s6-rc.d/user/contents.d/localui-boot
 
 # Місце для бібліотек, яких немає в sealed venv 1.x: ставимо `uv pip install --target /opt/hermes/pylib`,
 # скрипти скілів додають цю теку в sys.path ЛИШЕ якщо вона існує. Порожня — нічого не тягне.
@@ -201,6 +214,8 @@ RUN set -eux; \
     { \
       echo "# base: ${BASE}"; \
       echo "# build tag: ${BUILD_TAG}"; \
+      echo "# build commit: ${BUILD_COMMIT}"; \
+      echo "# built at: ${BUILD_DATE}"; \
       echo; \
       echo "== dpkg (ops tools) =="; \
       dpkg-query -W -f='${Package} ${Version}\n' \
@@ -208,6 +223,9 @@ RUN set -eux; \
           netcat-openbsd rsync file patch less strace iproute2 bind9-dnsutils whois traceroute mtr-tiny \
           lsof socat zip zstd xz-utils binutils adb libopus0 libsodium23 aria2 wget \
           2>/dev/null || true; \
+      echo; \
+      echo "== pylib =="; \
+      ls -1 /opt/hermes/pylib 2>/dev/null || true; \
       echo; \
       echo "== python venv =="; \
       /opt/hermes/.venv/bin/python -m pip freeze 2>/dev/null | sort \

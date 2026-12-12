@@ -16,7 +16,7 @@ on:
         default: ''
 
 permissions:
-  contents: read
+  contents: write      # записуємо docs/images/<tag>.txt (публічний слід тег → digest)
   packages: write
   id-token: write        # потрібне для атестації походження (sigstore/OIDC)
   attestations: write    # без цього GitHub не прийме атестацію
@@ -49,6 +49,7 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "ts=$(date -u +%Y-%m-%dT%H:%MZ)" >> "$GITHUB_OUTPUT"
           if [ -n "$base" ]; then echo "args=BASE=$base" >> "$GITHUB_OUTPUT"; else echo "args=" >> "$GITHUB_OUTPUT"; fi
           echo "building: $tag"
 
@@ -61,6 +62,8 @@ jobs:
           build-args: |
             ${{ steps.meta.outputs.args }}
             BUILD_TAG=${{ steps.meta.outputs.tag }}
+            BUILD_COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.ts }}
           # `latest` свідомо НЕ пушимо: тег, що рухається сам, — це запрошення
           # задеплоїти не те, що перевірили. Деплой тільки піненним тегом.
           tags: |
@@ -81,6 +84,30 @@ jobs:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+      # Публічний слід «тег → digest» у самому репо: без нього зсередини контейнера
+      # не довести, що крутиться саме цей збірний образ (нема сокета, а gh api вимагає
+      # read:packages). Тепер будь-хто може звірити registry ↔ git ↔ атестацію.
+      - name: Записати digest у репо
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag='${{ steps.meta.outputs.tag }}'
+          mkdir -p docs/images
+          cat > "docs/images/$tag.txt" <<EOF
+          tag: $tag
+          digest: ${{ steps.build.outputs.digest }}
+          commit: ${{ github.sha }}
+          built: ${{ steps.meta.outputs.ts }}
+          workflow: .github/workflows/build.yml@refs/heads/main
+          verify: gh attestation verify oci://ghcr.io/${{ github.repository }}:$tag --repo ${{ github.repository }}
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/images
+          git commit -q -m "image: $tag → ${{ steps.build.outputs.digest }}" || { echo "нічого нового"; exit 0; }
+          git push
 
       # Та сама перевірка, яку зробить image-rollout.sh перед пересидкою.
       - name: Перевірка атестації (як на хості)
