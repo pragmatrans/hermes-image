@@ -3,18 +3,127 @@
 A pin of the Hermes Agent runtime we actually run, kept in our own registry so a bad upstream
 update cannot take the working version away from us.
 
-`FROM nousresearch/hermes-agent@sha256:e6d81ae5…` (the exact multi-arch image currently deployed)
+`FROM nousresearch/hermes-agent:v1.0.2@sha256:08cb9e4a…` (the exact multi-arch image currently deployed)
 plus `gh` and `jq`, which otherwise have to be installed by hand inside the container after every
 migration. Config is **not** in here: `/opt/data` is a volume and config lives in git snapshots
 ([`hermes-config`](https://github.com/pragmatrans/hermes-config), script `scripts/zriz.sh`).
+
+## Is this image ours? Verify before you run it
+
+A tag is a pointer: anyone with push rights on this package can move it to different bytes.
+What binds the bytes is the **digest** and the **build provenance attestation**, so verify both.
+
+1. **Check the attestation** (`gh` ≥ 2.49):
+
+   ```bash
+   gh attestation verify oci://ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15 \
+     --repo pragmatrans/hermes-image
+   ```
+
+   It must exit `0` and name the signer
+   `https://github.com/pragmatrans/hermes-image/.github/workflows/build.yml@refs/heads/main`,
+   issuer `token.actions.githubusercontent.com`. Anything else is **not** our build.
+
+2. **Compare the digest with the one we recorded in git** (written by CI right after the push):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/pragmatrans/hermes-image/main/docs/images/v1.0.2-tools15.txt
+   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15
+   ```
+
+   The two digests must match; `git log -- docs/images/` shows when and by which run the file
+   was written. A tag whose recorded digest disagrees with the registry is a red flag.
+
+3. **Ask the image itself what it is:**
+
+   ```bash
+   docker run --rm --entrypoint hermes-image-info ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15
+   ```
+
+   It prints the build tag, base digest, build commit, whether the s6 dependency on `doh-stub`
+   is in place, and the `pylib` state.
+
+4. **Pin by digest when you deploy** — a tag alone is not a guarantee:
+
+   ```yaml
+   image: ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15@sha256:…
+   ```
+
+### Please do not run images that fail verification
+
+This image exists so that *our* two machines keep a working Hermes version; it is published
+publicly because a public package is simpler to pull, not as a supported distribution. It comes
+**as is**, with no warranty and no promise of fitness for anything.
+
+If any step above fails — no attestation, signer is not our workflow, digest mismatch — treat the
+image as untrusted and **do not run it**, especially not on a host you care about. Images built
+before 12.12.2026 carry no attestation at all, so for those the only honest check is step 2 plus
+your own reading of the Dockerfile. When in doubt, build from this repository yourself: the
+`Dockerfile` is the whole recipe, and it pins its base by digest.
+
+---
+
+## Це наш образ? Перевір, перш ніж запускати
+
+Тег — це вказівник: будь-хто з правом пушу в цей пакет може перевести його на інші байти.
+Байти прив'язує **дайджест** і **атестація походження збірки**, тому перевіряти треба обидва.
+
+1. **Атестація** (`gh` ≥ 2.49):
+
+   ```bash
+   gh attestation verify oci://ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15 \
+     --repo pragmatrans/hermes-image
+   ```
+
+   Має завершитись кодом `0` і назвати підписувачем
+   `https://github.com/pragmatrans/hermes-image/.github/workflows/build.yml@refs/heads/main`,
+   видавець `token.actions.githubusercontent.com`. Будь-що інше — **не наша збірка**.
+
+2. **Дайджест проти записаного в git** (його пише CI одразу після пушу):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/pragmatrans/hermes-image/main/docs/images/v1.0.2-tools15.txt
+   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15
+   ```
+
+   Дайджести мусять збігтися; `git log -- docs/images/` покаже, коли і яким прогоном файл
+   записано. Якщо записаний дайджест не збігається з реєстром — це тривожний сигнал.
+
+3. **Спитати сам образ, що він таке:**
+
+   ```bash
+   docker run --rm --entrypoint hermes-image-info ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15
+   ```
+
+   Друкує тег збірки, дайджест бази, коміт збірки, стан s6-залежності від `doh-stub` і `pylib`.
+
+4. **Деплой — піном по дайджесту**, бо тег сам по собі нічого не гарантує:
+
+   ```yaml
+   image: ghcr.io/pragmatrans/hermes-image:v1.0.2-tools15@sha256:…
+   ```
+
+### І прохання: не запускайте образів, що не пройшли перевірку
+
+Цей образ існує, щоб **наші дві машини** тримали робочу версію Hermes; він публічний тому, що
+публічний пакет простіше тягнути, а не як підтримувана збірка для світу. Він **як є**, без
+гарантій і без обіцянки придатності для чогось конкретного.
+
+Якщо якийсь крок вище не пройшов — немає атестації, підписувач не наш workflow, дайджест не
+збігся — вважайте образ недовіреним і **не запускайте його**, тим паче на хості, який вам
+дорогий. Образам, зібраним до 12.12.2026, атестації не давали взагалі, тож для них чесна
+перевірка — це крок 2 плюс власне читання `Dockerfile`. Якщо є сумнів — зберіть із цього
+репозиторію самі: `Dockerfile` і є весь рецепт, і база в ньому піниться дайджестом.
 
 ## Contents
 
 | | |
 |---|---|
-| base | `nousresearch/hermes-agent:v0.22.7@sha256:e6d81ae52ebf6a43efa529701405509f20054ba818f179ddd748bed4f8af584c` |
+| base | `nousresearch/hermes-agent:v1.0.2@sha256:08cb9e4a747055943ab6e7d9c3940c1a622cd032e7bf2f0c63cf9afcb080158a` |
 | platforms | `linux/amd64`, `linux/arm64` |
-| added | `gh 2.102.0`, `jq 1.7.1`, `pyyaml 6.0.3` (в venv), `pdftotext`, `zbarimg`, `qrencode`, `git-lfs`, `sqlite3` |
+| added | `gh 2.102.0`, `jq`, `yq`, `py-spy`, `xxd`, `pdftotext`, `zbarimg`, `qrencode`, `git-lfs`, `sqlite3`, `tcpdump` (+ `cap_net_raw`), `strace`, `7z`, `aria2`, `mtr` |
+| self-checks | `verify-image-tools.sh` (пари «пакет → бінарник» + регресійні проби), `hermes-image-info`, `post-deploy-check.sh`, `canary.sh` у CI |
+| supply chain | підпис/атестація походження (`gh attestation verify`), пін бази за дайджестом, `docs/images/<tag>.txt` як публічний слід тег → digest |
 | not included | `.env`, `auth.json`, `config.yaml`, sessions — all of that is volume state |
 
 ## Why the tool layer is here
