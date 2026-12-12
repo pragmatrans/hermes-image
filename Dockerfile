@@ -161,9 +161,8 @@ RUN chmod 0755 /usr/local/bin/canary.sh
 COPY dns/doh_stub.py /opt/hermes-dns/doh_stub.py
 COPY scripts/verify-image-tools.sh /usr/local/bin/verify-image-tools.sh
 COPY scripts/hermes-image-info /usr/local/bin/hermes-image-info
-COPY scripts/post-deploy-check.sh /usr/local/bin/post-deploy-check.sh
 RUN set -eux; \
-    chmod 755 /opt/hermes-dns/doh_stub.py /usr/local/bin/verify-image-tools.sh /usr/local/bin/hermes-image-info /usr/local/bin/post-deploy-check.sh; \
+    chmod 755 /opt/hermes-dns/doh_stub.py /usr/local/bin/verify-image-tools.sh /usr/local/bin/hermes-image-info; \
     mkdir -p /etc/s6-overlay/s6-rc.d/doh-stub/dependencies.d; \
     printf 'longrun\n' > /etc/s6-overlay/s6-rc.d/doh-stub/type; \
     printf '#!/command/with-contenv sh\nexec python3 /opt/hermes-dns/doh_stub.py\n' > /etc/s6-overlay/s6-rc.d/doh-stub/run; \
