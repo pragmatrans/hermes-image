@@ -28,9 +28,6 @@ ARG YQ_SHA_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b6
 ARG PYSPY_VERSION=0.4.4
 ARG PYSPY_SHA_AMD64=286a9ab113d255ffc10bf7e7fe2ae78c82d0dedb95259888e72935cdbd8f41d2
 ARG PYSPY_SHA_ARM64=a91503bfd625a8ebb304f02ebfe34dd8a5e9873043e6e39138d310840cec18cb
-ARG BUILD_TAG=dev
-ARG BUILD_COMMIT=unknown
-ARG BUILD_DATE=unknown
 
 # gh + jq: installed by hand after every migration before this image existed.
 RUN set -eux; \
@@ -200,6 +197,12 @@ RUN mkdir -p /opt/hermes/pylib
 
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
 RUN /usr/local/bin/verify-image-tools.sh
+
+# Тег, коміт і дата змінюються щоразу — тому ARG стоять ТУТ, після важких шарів:
+# інакше кожна збірка інвалідовує кеш apt і починається з нуля.
+ARG BUILD_TAG=dev
+ARG BUILD_COMMIT=unknown
+ARG BUILD_DATE=unknown
 
 # Inventory layer: what exactly is inside, in a form you can diff between two tags.
 LABEL org.opencontainers.image.title="hermes-image" \
