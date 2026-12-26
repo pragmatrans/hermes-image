@@ -12,15 +12,17 @@
 # brothers) and must never be baked here — they change daily, and a layer would
 # silently drift from the Mac side. Secrets never go into any layer, not even base64.
 #
-# ЄДИНИЙ СВІДОМИЙ ВИНЯТОК (26.12, рішення власника): bundled-плагін local-knowledge
-# (notes_search) + його копія notes_index.py — щоб локал-пошук їхав з образом на будь-який
+# ЄДИНІ СВІДОМІ ВИНЯТКИ (рішення власника): bundled-плагіни, щоб тул їхав з образом на будь-який
 # інстанс, а не копіювався руками. Це заморожений код, не щоденний стан; том має пріоритет:
-# /opt/data/plugins/local-knowledge (якщо є) перекриває bundled-копію, а
-# /opt/data/scripts/notes_index.py перекриває вбудований індекс.
+#   * local-knowledge (26.12): notes_search + його копія notes_index.py; /opt/data/plugins/local-knowledge
+#     (якщо є) перекриває bundled-копію, а /opt/data/scripts/notes_index.py перекриває вбудований індекс.
+#   * senior-advisor (26.12): ask_senior — сильна модель на чистий контекст за Jev-гейтом
+#     (рішення: hermes-notes decisions/2026-12-26-senior-advisor-in-image.md).
+#     /opt/data/plugins/senior-advisor, якщо з'явиться, перекриває bundled-копію.
 #
 # No config here on purpose: /opt/data is a volume and config lives in git snapshots
 # (scripts/zriz.sh), not in image layers.
-ARG BASE=nousresearch/hermes-agent:v1.0.7@sha256:23c880e74ba785f7a6a39455a712bf2a1d4c798d63aa29034919a1464383c68f
+ARG BASE=nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
 FROM ${BASE}
 
 USER root
@@ -213,6 +215,16 @@ RUN set -eux; \
         /opt/hermes/plugins/local-knowledge/notes_index.py; \
     cd /opt/hermes && /opt/hermes/.venv/bin/python -c 'from pathlib import Path; from hermes_cli.plugins_manifest import parse_manifest_file, manifest_key; from hermes_cli.plugins_discovery import gate_manifest; p=Path("/opt/hermes/plugins/local-knowledge"); m=parse_manifest_file(p/"plugin.yaml", p, "bundled", ""); assert m and m.kind=="backend" and m.name=="local-knowledge", m; g=gate_manifest(m, set(), set(), frozenset()); assert g.action=="load_now", g; print("local-knowledge manifest ok:", manifest_key(m), g.action)'
 
+# senior-advisor: bundled-плагін (kind backend → вантажиться без plugins.enabled) — тул ask_senior:
+# сильна модель на чистий контекст за дешевим Jev-гейтом. Тулсет senior_advisor (не в
+# known_plugin_toolsets → auto-on на всіх платформах за замовчуванням). Мережеві виклики — на
+# хості (ключ OpenCode Go з /opt/data/.env), тому канарейка перевіряє лише офлайн-шлях.
+COPY senior-advisor/ /opt/hermes/plugins/senior-advisor/
+RUN set -eux; \
+    cd /opt/hermes && /opt/hermes/.venv/bin/python -m py_compile \
+        /opt/hermes/plugins/senior-advisor/__init__.py; \
+    cd /opt/hermes && /opt/hermes/.venv/bin/python -c 'from pathlib import Path; from hermes_cli.plugins_manifest import parse_manifest_file, manifest_key; from hermes_cli.plugins_discovery import gate_manifest; p=Path("/opt/hermes/plugins/senior-advisor"); m=parse_manifest_file(p/"plugin.yaml", p, "bundled", ""); assert m and m.kind=="backend" and m.name=="senior-advisor", m; g=gate_manifest(m, set(), set(), frozenset()); assert g.action=="load_now", g; print("senior-advisor manifest ok:", manifest_key(m), g.action)'
+
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
 RUN /usr/local/bin/verify-image-tools.sh
 
@@ -257,6 +269,10 @@ RUN set -eux; \
       echo "== bundled plugin: local-knowledge =="; \
       ls -l /opt/hermes/plugins/local-knowledge 2>/dev/null || true; \
       sha256sum /opt/hermes/plugins/local-knowledge/notes_index.py 2>/dev/null || true; \
+      echo; \
+      echo "== bundled plugin: senior-advisor =="; \
+      ls -l /opt/hermes/plugins/senior-advisor 2>/dev/null || true; \
+      sha256sum /opt/hermes/plugins/senior-advisor/__init__.py 2>/dev/null || true; \
       echo; \
       echo "== hermes =="; \
       /opt/hermes/bin/hermes --version 2>/dev/null || true; \

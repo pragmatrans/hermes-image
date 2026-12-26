@@ -1,0 +1,18 @@
+name: senior-advisor
+label: Senior Advisor
+# backend (не standalone) — bundled-плагін: Hermes вантажить його без запису в plugins.enabled
+# (plugins_discovery.gate_manifest, source=bundled + kind=backend), тому тул їде з образом на
+# будь-який інстанс. Вимкнути можна через plugins.disabled: [senior-advisor].
+kind: backend
+version: 0.1.0
+author: pragmatrans
+description: >
+  Ask a stronger model on a clean context when the agent is genuinely stuck, unsure or
+  facing a high-stakes trade-off. A cheap Jev gate (jev-1.14 on the same OpenCode Go
+  key) first scores whether the question really deserves a senior opinion; only then a
+  single tool-free chat completion to a stronger Go model (default deepseek-v4-pro)
+  answers from the self-contained brief you pass — it never sees the conversation,
+  tools, files or system prompt. Every call is logged to /opt/data/logs/senior.jsonl
+  (gate score, model, usage, cost). Not a second agent: advice only.
+provides_tools:
+  - ask_senior

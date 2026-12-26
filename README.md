@@ -123,9 +123,9 @@ your own reading of the Dockerfile. When in doubt, build from this repository yo
 | platforms | `linux/amd64`, `linux/arm64` |
 | added | `gh 2.102.0`, `jq`, `yq`, `py-spy`, `xxd`, `pdftotext`, `zbarimg`, `qrencode`, `git-lfs`, `sqlite3`, `tcpdump` (+ `cap_net_raw`), `strace`, `7z`, `aria2`, `mtr` |
 | self-checks | `verify-image-tools.sh` (пари «пакет → бінарник» + регресійні проби), `hermes-image-info`, `post-deploy-check.sh`, `canary.sh` у CI |
-| bundled plugin | `local-knowledge` (kind `backend`, auto-load): `notes_search` над FTS-індексом; `notes_index.py` у тій самій теці — див. «Bundled plugin: local-knowledge» |
+| bundled plugin | `local-knowledge` (kind `backend`, auto-load): `notes_search` над FTS-індексом; `notes_index.py` у тій самій теці; і `senior-advisor` (kind `backend`): `ask_senior` — сильна модель на чистий контекст за Jev-гейтом (див. нижче) |
 | supply chain | підпис/атестація походження (`gh attestation verify`), пін бази за дайджестом, `docs/images/<tag>.txt` як публічний слід тег → digest |
-| not included | `.env`, `auth.json`, `config.yaml`, sessions — all of that is volume state; user plugins too, except the bundled `local-knowledge` |
+| not included | `.env`, `auth.json`, `config.yaml`, sessions — all of that is volume state; user plugins too, except the bundled `local-knowledge` and `senior-advisor` |
 
 ## Why the tool layer is here
 
@@ -152,6 +152,19 @@ instead of being copied into each volume by hand.
 - The volume copy `/opt/data/plugins/local-knowledge` (if present) still wins over the bundled one.
 - `canary.sh` proves it by a real round-trip: writes a markdown fixture, queries `notes_search`
   and expects the hit.
+
+## Bundled plugin: senior-advisor
+
+- `/opt/hermes/plugins/senior-advisor/{plugin.yaml,__init__.py}` — tool `ask_senior` (`question`,
+  `facts`): one tool-free chat completion to a stronger model (default `deepseek-v4-pro` on the
+  OpenCode Go key; env `SENIOR_MODEL`, `SENIOR_BASE`, `SENIOR_GATE`).
+- Cheap gate first: `jev-1.14` (`noul`) scores whether the question deserves a senior opinion
+  (default threshold `0.35`); below it no strong call is made. Gate errors fail open.
+- The senior sees only the brief you pass — no conversation, tools or files. Advisory only;
+  calls are logged as JSONL in `/opt/data/logs/senior.jsonl` (gate, model, usage, list_cost).
+- `kind: backend` → auto-loads; disable with `plugins.disabled: [senior-advisor]`.
+- `canary.sh` checks the offline paths: tool registration, gate decline (no chat call), a stubbed
+  call with cost/billing extraction, and the log lines.
 
 ## Tags: що означає кожен
 

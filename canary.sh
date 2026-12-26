@@ -129,6 +129,35 @@ print("PASS  local-kn   notes_search + FTS ok" if ok else "FAIL  local-kn   " + 
 sys.exit(0 if ok else 1)
 PY
 
+# --- senior-advisor: bundled ask_senior, офлайн-шляхи (реєстрація, гейт, лог) -----------
+python3 - <<'PY' || FAILS=$((FAILS+1))
+import importlib.util, json, sys, tempfile
+from pathlib import Path
+p = Path("/opt/hermes/plugins/senior-advisor/__init__.py")
+spec = importlib.util.spec_from_file_location("sa_plugin", p)
+pl = importlib.util.module_from_spec(spec); spec.loader.exec_module(pl)
+log = tempfile.mktemp(prefix="senior-", suffix=".jsonl")
+
+class Ctx:
+    def __init__(self): self.tools = []
+    def register_tool(self, **kw): self.tools.append(kw)
+
+ctx = Ctx(); pl.register(ctx)
+t = ctx.tools[0] if ctx.tools else {}
+skip = pl.ask_senior("q", "f", key="k", gate=lambda q, f: (0.1, ""),
+                     chat=lambda b: (_ for _ in ()).throw(AssertionError("chat called")), log_path=log)
+ans = pl.ask_senior("q", "f", key="k", gate=lambda q, f: (0.9, ""),
+                    chat=lambda b: {"answer": "ok", "usage": {"opencode": {"list_cost": 0.001, "billing_source": "go"}}},
+                    log_path=log)
+ok = (t.get("name") == "ask_senior" and t.get("toolset") == "senior_advisor"
+      and skip.get("success") is True and skip.get("called") is False
+      and ans.get("success") is True and ans.get("answer") == "ok"
+      and ans.get("cost") == 0.001 and ans.get("billing_source") == "go"
+      and len(open(log).read().splitlines()) == 2)
+print("PASS  senior     ask_senior гейт/лог ok" if ok else "FAIL  senior     " + json.dumps([t, skip, ans])[:200])
+sys.exit(0 if ok else 1)
+PY
+
 # Пари «пакет → бінарник» + проби на проби (окремий скрипт, щоб не тримати дві копії логіки)
 if /usr/local/bin/verify-image-tools.sh >/dev/null 2>&1; then
   echo "PASS  tools      пара/проби ok"
