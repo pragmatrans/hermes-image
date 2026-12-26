@@ -1,0 +1,20 @@
+name: local-knowledge
+label: Local Knowledge
+# backend (не standalone) — свідомо: тільки bundled-backend Hermes вантажить без запису
+# в plugins.enabled (plugins_discovery.gate_manifest), а мета — щоб тула їхала з образом
+# на будь-який інстанс. Вимкнути можна через plugins.disabled: [local-knowledge].
+kind: backend
+version: 0.2.0
+author: pragmatrans
+description: >
+  Thin tool facade over the local markdown FTS index (notes_index.py; the
+  bundled copy beside this plugin, /opt/data/scripts/notes_index.py overrides
+  it when present). Provides notes_search for /opt/data/notes, /opt/data/skills
+  and /opt/data/projects. Use it when search_files returns nothing for a local
+  markdown topic, or when the query is a paraphrase / mixed-language wording.
+  For exact identifiers prefer search_files; for past conversations use
+  session_search; for archived tool outputs use saved_output_search. The
+  plugin never replaces the built-in context compressor and never builds an
+  llm-wiki.
+provides_tools:
+  - notes_search

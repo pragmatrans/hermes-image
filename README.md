@@ -123,8 +123,9 @@ your own reading of the Dockerfile. When in doubt, build from this repository yo
 | platforms | `linux/amd64`, `linux/arm64` |
 | added | `gh 2.102.0`, `jq`, `yq`, `py-spy`, `xxd`, `pdftotext`, `zbarimg`, `qrencode`, `git-lfs`, `sqlite3`, `tcpdump` (+ `cap_net_raw`), `strace`, `7z`, `aria2`, `mtr` |
 | self-checks | `verify-image-tools.sh` (пари «пакет → бінарник» + регресійні проби), `hermes-image-info`, `post-deploy-check.sh`, `canary.sh` у CI |
+| bundled plugin | `local-knowledge` (kind `backend`, auto-load): `notes_search` над FTS-індексом; `notes_index.py` у тій самій теці — див. «Bundled plugin: local-knowledge» |
 | supply chain | підпис/атестація походження (`gh attestation verify`), пін бази за дайджестом, `docs/images/<tag>.txt` як публічний слід тег → digest |
-| not included | `.env`, `auth.json`, `config.yaml`, sessions — all of that is volume state |
+| not included | `.env`, `auth.json`, `config.yaml`, sessions — all of that is volume state; user plugins too, except the bundled `local-knowledge` |
 
 ## Why the tool layer is here
 
@@ -133,6 +134,24 @@ middle of a task. The image installs them and then **checks itself** (build fail
 missing), and the `smoke` job runs the pushed image to prove the tools and the Hermes entrypoint both
 work. What goes in layers: code and tools. What never does: config, skills, plugins, cron, sessions
 (all of that is the `/opt/data` volume) and secrets.
+
+The one deliberate exception (owner decision, 26.12.2026) is the bundled `local-knowledge` plugin:
+a frozen tool needed on *every* instance of this image, so it ships in `/opt/hermes/plugins/`
+instead of being copied into each volume by hand.
+
+## Bundled plugin: local-knowledge
+
+- `/opt/hermes/plugins/local-knowledge/{plugin.yaml,__init__.py,notes_index.py}` — `notes_search`
+  (`query`, `limit`, `scope`) over the SQLite FTS5/BM25 index of `/opt/data/notes`,
+  `/opt/data/skills`, `/opt/data/projects`.
+- `kind: backend` is intentional: a bundled backend loads without being listed in
+  `plugins.enabled`. Disable it with `plugins.disabled: [local-knowledge]`.
+- Lookup order for the index module: `LOCAL_KNOWLEDGE_INDEX` → `/opt/data/scripts/notes_index.py`
+  (volume, hot-fix without a rebuild) → the bundled copy. The index DB is
+  `/opt/data/cache/index/notes.db` (env `NOTES_INDEX_DB`), built on demand by the plugin.
+- The volume copy `/opt/data/plugins/local-knowledge` (if present) still wins over the bundled one.
+- `canary.sh` proves it by a real round-trip: writes a markdown fixture, queries `notes_search`
+  and expects the hit.
 
 ## Tags: що означає кожен
 

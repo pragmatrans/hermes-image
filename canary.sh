@@ -109,6 +109,26 @@ print(("PASS  python     " + str(len(need) - len(miss)) + "/" + str(len(need))) 
 sys.exit(1 if miss else 0)
 PY
 
+# --- local-knowledge: bundled notes_search + FTS пошук дією -----------------
+python3 - <<'PY' || FAILS=$((FAILS+1))
+import importlib.util, json, os, sys, tempfile
+from pathlib import Path
+tmp = Path(tempfile.mkdtemp(prefix="lk-"))
+notes = tmp / "notes"; notes.mkdir()
+(notes / "sample.md").write_text("# Canary\n\nThe needlefish swims in the canary pond.\n", encoding="utf-8")
+os.environ["NOTES_INDEX_DB"] = str(tmp / "index.db")
+os.environ["NOTES_INDEX_ROOTS"] = str(notes)
+pdir = Path("/opt/hermes/plugins/local-knowledge")
+os.environ["LOCAL_KNOWLEDGE_INDEX"] = str(pdir / "notes_index.py")
+spec = importlib.util.spec_from_file_location("lk_plugin", pdir / "__init__.py")
+pl = importlib.util.module_from_spec(spec); spec.loader.exec_module(pl)
+out = json.loads(pl.handle_notes_search({"query": "needlefish"}))
+ok = (pl._index_script() == pdir / "notes_index.py") and bool(out.get("success")) \
+     and any("needlefish" in (r.get("snippet") or "") for r in out.get("results", []))
+print("PASS  local-kn   notes_search + FTS ok" if ok else "FAIL  local-kn   " + json.dumps(out)[:200])
+sys.exit(0 if ok else 1)
+PY
+
 # Пари «пакет → бінарник» + проби на проби (окремий скрипт, щоб не тримати дві копії логіки)
 if /usr/local/bin/verify-image-tools.sh >/dev/null 2>&1; then
   echo "PASS  tools      пара/проби ok"
