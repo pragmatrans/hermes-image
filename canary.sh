@@ -100,7 +100,9 @@ t adb "Android Debug Bridge" adb version
 t hermes "Hermes Agent" /opt/hermes/bin/hermes --version
 
 # --- python: те, що обіцяє образ -----------------------------------------
-python3 - <<'PY' || FAILS=$((FAILS+1))
+# Явний venv-python, а не `python3` з PATH: у шелі контейнера PATH може поставити системний
+# інтерпретатор попереду (був хибний FAIL на ruamel). Тут перевіряємо саме венв образу.
+/opt/hermes/.venv/bin/python - <<'PY' || FAILS=$((FAILS+1))
 import importlib.util, sys
 need = ["ruamel.yaml", "jinja2", "jwt", "nacl", "PIL", "requests", "httpx", "discord", "lxml"]
 miss = [m for m in need if not importlib.util.find_spec(m)]

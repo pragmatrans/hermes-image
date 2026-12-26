@@ -179,15 +179,24 @@ RUN set -eux; \
     : > /etc/s6-overlay/s6-rc.d/user/contents.d/doh-stub; \
     python3 -c 'import ast; ast.parse(open("/opt/hermes-dns/doh_stub.py").read()); print("doh_stub: ast ok")'
 
-# Стаб мусить піднятись ДО hermes: інакше gateway стартує раніше, ніж зʼявиться 127.0.0.1:53,
-# і ловить «Temporary failure in name resolution» (у VPS-брата — 588 рядків, на маку 2× на старт).
-# Якщо апстрім перейменує сервіс — падаємо на збірці, а не тихо отримуємо те саме вікно.
+# doh-wait: oneshot перед main-hermes — чекає, поки doh-stub СПРАВДІ слухає 127.0.0.1:53.
+# Залежність лише на запуск run цього не гарантує: стартове DNS-вікно ловили на всіх хостах
+# («Temporary failure in name resolution» у перші секунди). Fail-open: чекаємо ≤15 с і йдемо
+# далі (у gateway свої ретраї), тож гірше не стає. Сервіс doh-stub мусить існувати — падаємо на збірці.
 RUN set -eux; \
     test -d /etc/s6-overlay/s6-rc.d/main-hermes || { \
       echo "s6: немає сервісу main-hermes — апстрім змінив layout, онови залежність" >&2; exit 1; }; \
+    test -d /etc/s6-overlay/s6-rc.d/doh-stub || { \
+      echo "s6: немає сервісу doh-stub — онови readiness-хук" >&2; exit 1; }; \
+    mkdir -p /etc/s6-overlay/s6-rc.d/doh-wait/dependencies.d; \
+    printf 'oneshot\n' > /etc/s6-overlay/s6-rc.d/doh-wait/type; \
+    printf '#!/command/with-contenv sh\n# чекаємо реальний LISTEN 127.0.0.1:53 від doh-stub (до 15 с, fail-open)\ni=0\nwhile [ "$i" -lt 75 ]; do\n  ss -lnt 2>/dev/null | grep -q ":53 " && exit 0\n  i=$((i+1)); sleep 0.2\ndone\nexit 0\n' > /etc/s6-overlay/s6-rc.d/doh-wait/up; \
+    chmod 755 /etc/s6-overlay/s6-rc.d/doh-wait/up; \
+    : > /etc/s6-overlay/s6-rc.d/doh-wait/dependencies.d/doh-stub; \
+    : > /etc/s6-overlay/s6-rc.d/user/contents.d/doh-wait; \
     mkdir -p /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d; \
-    : > /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub; \
-    test -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub
+    : > /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-wait; \
+    test -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-wait
 
 # LocalUI (:8787) живе на томі, не в образі, тому сервіс не longrun, а oneshot-хук:
 # на старті контейнера кличемо канонічний сторож зі тому (єдине джерело правди) і одразу
