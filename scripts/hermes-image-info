@@ -11,7 +11,9 @@ ver=$(/opt/hermes/bin/hermes --version 2>/dev/null | head -1)
 dpkg_n=$(sed -n '/== dpkg/,/^$/p' "$T" 2>/dev/null | grep -c ' ')
 py_n=$(sed -n '/== python venv/,/== local patches/p' "$T" 2>/dev/null | grep -c '==')
 
-if [ -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub ]; then
+if [ -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-wait ]; then
+  dep="є (doh-wait: чекає LISTEN :53)"
+elif [ -e /etc/s6-overlay/s6-rc.d/main-hermes/dependencies.d/doh-stub ]; then
   dep="є"
 else
   dep="НЕМА (DNS-вікно на старті)"
