@@ -98,6 +98,22 @@ cold-замір батчів; writer-коміт під час скану.
 видалено); `_ensure` перестворює таблицю; два паралельні release-потоки — ok; порожня база —
 wm=0/seq0=0. `ast.parse` + імпорт `gateway.session_ingress_media` ок.
 
+### 0005-media-change-trigger-guard.patch (tools23, 01.01.2027)
+
+Друга частина ревʼю Claude: `_MEDIA_CHANGE_LOG_READY` (per-process кеш «таблиця+тригер готові»)
+не має фейлити відкрито. Якщо міграція перестворить `messages`, тригер `messages_media_change`
+зникає, а `msg_changes` лишається — SELECT-и працюють, UPDATE-и більше не логуються.
+
+- `_admission_media.py::unheld_media.collect`, коли `after_seq is not None` (під writer-локом,
+  перед `_history_mentions_changed`):
+  `SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='messages_media_change' AND
+  tbl_name='messages'`; якщо нема — `_MEDIA_CHANGE_LOG_READY.discard(db_path)` і
+  `raise RuntimeError('media change trigger missing: messages_media_change')` → ROLLBACK, release
+  не викликається (fail closed); наступний `history_mentions` перестворює тригер (ensure).
+- Тест (копія VPS state.db): baseline ок → `DROP TRIGGER` → `unheld_media(after_seq=0)` кидає
+  RuntimeError, `release` не викликано, кеш очищено → `history_mentions` самолікує (тригер на
+  `messages`) → потік знову працює; тригер на чужій таблиці теж відхилено (`tbl_name='messages'`).
+
 ### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 
 `cron/jobs.py`: `_parse_jobs_file` робить до 4 спроб читання з паузами 150/300/450/600 мс, якщо

@@ -270,6 +270,7 @@ RUN set -eux; \
     grep -q msg_changes /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
     grep -q 'after_seq' /opt/hermes/gateway/session_ingress_media.py; \
     grep -q 'released: int | None = None' /opt/hermes/persistence/authority/admissions.py; \
+    grep -q 'media change trigger missing' /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
     rm -rf /tmp/image-patches
 
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
