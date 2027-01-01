@@ -1,0 +1,93 @@
+diff --git a/persistence/sqlite/authority/_admission_media.py b/persistence/sqlite/authority/_admission_media.py
+index d6b9ea7..0041718 100644
+--- a/persistence/sqlite/authority/_admission_media.py
++++ b/persistence/sqlite/authority/_admission_media.py
+@@ -6,7 +6,9 @@ from __future__ import annotations
+ 
+ import json
+ import re
++import sqlite3
+ from pathlib import Path
++from urllib.parse import quote
+ 
+ from persistence.sqlite._state.keys import prefix_range
+ from session_rules.media import hosted_document_references
+@@ -71,16 +73,70 @@ def _history_mentions(conn, references, after_id=0):
+     return mentioned
+ 
+ 
++# Rows per bounded read of the chunked scan below (local patch, hermes-image).
++_HISTORY_MENTIONS_BATCH = 500
++
++
++def _mention_needles(references):
++    """Local patch (hermes-image): needle map + digest list shared by the chunked scan."""
++    needles = {}
++    for reference in references:
++        raw = reference['path']
++        for tail in (reference['sha256'] + sep + Path(raw).name for sep in ('/', '\\')):
++            needles[tail] = needles[json.dumps(tail)[1:-1]] = raw
++    return needles, sorted({reference['sha256'] for reference in references})
++
++
++def _history_mentions_chunked(conn, references, *, upto_id):
++    """Local patch (hermes-image): same mention test as ``_history_mentions``, read in small
++    separate autocommit statements (``id`` windows of ``_HISTORY_MENTIONS_BATCH`` rows) instead
++    of one full-table scan. Each statement holds the SQLite SHARED lock for ~a batch, so a
++    writer can commit between batches; the full scan held the DELETE-mode writer connection
++    (and the in-process writer mutex) for its entire cold-cache read (~10 s on a 559 MB db)."""
++    needles, prefixes = _mention_needles(references)
++    mentioned = set()
++    lo = 0
++    while lo < upto_id:
++        rows = conn.execute(
++            'SELECT id, content FROM messages WHERE id>? AND id<=? ORDER BY id LIMIT ?',
++            (lo, upto_id, _HISTORY_MENTIONS_BATCH)).fetchall()
++        if not rows:
++            break
++        lo = rows[-1][0]
++        for _, content in rows:
++            text = (content.decode('utf-8', 'replace') if isinstance(content, bytes)
++                    else str(content))
++            if not any(prefix in text for prefix in prefixes):
++                continue
++            mentioned.update(raw for needle, raw in needles.items() if needle in text)
++        if len(rows) < _HISTORY_MENTIONS_BATCH:
++            break
++    return mentioned
++
++
+ def history_mentions(holder, references):
+     """``(watermark, mentioned)``: the highest ``messages.id`` and the mentioned paths, from one read snapshot."""
+-    with holder._read_ctx() as conn:
+-        conn.execute('BEGIN')  # one snapshot: the id watermark and the scan agree
+-        try:
+-            last_id = conn.execute('SELECT coalesce(max(id), 0) FROM messages').fetchone()[0]
+-            seen = _history_mentions(conn, references)
+-        finally:
+-            if conn.in_transaction:
+-                conn.execute('ROLLBACK')
++    if getattr(holder, '_wal_active', False) or getattr(holder, 'read_only', False):
++        with holder._read_ctx() as conn:
++            conn.execute('BEGIN')  # one snapshot: the id watermark and the scan agree
++            try:
++                last_id = conn.execute('SELECT coalesce(max(id), 0) FROM messages').fetchone()[0]
++                seen = _history_mentions(conn, references)
++            finally:
++                if conn.in_transaction:
++                    conn.execute('ROLLBACK')
++        return last_id, seen
++    # Local patch (hermes-image): non-WAL. Every read goes through the writer connection under
++    # the in-process writer mutex, so the scan must not use holder._read_ctx(): a private
++    # read-only connection reads the watermark and the batches on its own. Rows inserted after
++    # the watermark are still re-checked under the writer lock (unheld_media(after_id=last_id)).
++    conn = sqlite3.connect(f'file:{quote(str(holder.db_path))}?mode=ro', uri=True, timeout=5.0)
++    try:
++        conn.execute('PRAGMA query_only = ON')
++        last_id = conn.execute('SELECT coalesce(max(id), 0) FROM messages').fetchone()[0]
++        seen = _history_mentions_chunked(conn, references, upto_id=last_id)
++    finally:
++        conn.close()
+     return last_id, seen
+ 
+ 

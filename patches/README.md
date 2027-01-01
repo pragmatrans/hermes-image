@@ -49,6 +49,26 @@
 `_advance_after_run`/`claim_slot`/`settle` + симуляція tick-пайплайна: due-слот 14:03:27.76,
 запуск 14:04:27.75: pre-advance → 14:08:27.76, claim_slot не зсуває, after_run не зсуває.
 
+### 0003-admission-media-chunked-mentions.patch (tools21, 01.01.2027)
+
+`persistence/sqlite/authority/_admission_media.py`: `history_mentions()` у не-WAL режимі більше
+не йде через `holder._read_ctx()` (там лише writer-конект під in-process writer-мутексом). Замість
+цього — приватний read-only конект (`file:…?mode=ro`, `PRAGMA query_only=ON`): watermark
+`max(id)` одним запитом, далі скан батчами по 500 рядків (`WHERE id>? AND id<=? ORDER BY id
+LIMIT 500`, autocommit, `_history_mentions_chunked`) з тим самим `instr`-тестом у Python.
+WAL/read_only-холдери лишаються на старому шляху (`_read_ctx`). `unheld_media(after_id=watermark)`
+під локом не змінювався — і так перевіряє лише нові рядки.
+
+**Навіщо.** На VPS `state.db` 559 МБ: скан теплий 0.43 с, холодний 12.8 с; у DELETE-режимі скан
+тримав writer-мутекс 10.5–10.8 с (5 разів за тиждень `writer mutex unavailable`, claim сесії
+відкладався). Тепер writer-мутекс не задіюється; SHARED-лок SQLite на батч; writer-коміт
+проходить між батчами (замір на копії: старий шлях — коміт чекав 3.87 с; chunked — 0.010–0.017 с;
+макс. батч 0.13 с на холодній; семантика: 40 рефів → однакова множина 30 згадок).
+
+**Тест:** на копії VPS-бази (скрипт у notes/чернетках мака): old `_history_mentions` ==
+`_history_mentions_chunked`; `history_mentions()` з fake-холдером → watermark той самий;
+cold-замір батчів; writer-коміт під час скану.
+
 ### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 
 `cron/jobs.py`: `_parse_jobs_file` робить до 4 спроб читання з паузами 150/300/450/600 мс, якщо

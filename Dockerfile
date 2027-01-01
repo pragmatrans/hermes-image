@@ -257,11 +257,14 @@ RUN set -eux; \
     done; \
     test -s /etc/hermes-image-patches.txt; \
     /opt/hermes/.venv/bin/python -c "import ast; [ast.parse(open('/opt/hermes/cron/'+f).read()) for f in ('jobs.py','executions.py','extra_fire.py')]"; \
+    /opt/hermes/.venv/bin/python -c "import ast; ast.parse(open('/opt/hermes/persistence/sqlite/authority/_admission_media.py').read())"; \
     grep -q EXECUTION_RETENTION_DAYS /opt/hermes/cron/executions.py; \
     grep -q 'anchor: Optional\[str\] = None' /opt/hermes/cron/jobs.py; \
     grep -q 'anchor=self.next_run' /opt/hermes/cron/jobs.py; \
     grep -q '_parse_aware(anchor)' /opt/hermes/cron/extra_fire.py; \
     grep -q 'anchor=job.get' /opt/hermes/cron/extra_fire.py; \
+    grep -q _history_mentions_chunked /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
+    grep -q 'PRAGMA query_only' /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
     rm -rf /tmp/image-patches
 
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
