@@ -1,0 +1,6 @@
+tag: v1.1.2-tools21
+digest: sha256:d6e3d08d48889a86a4629287f531e45293e1a1bc62c4fe69409b208147163f15
+commit: 140098ecfa630c76d5cf65fd6c2d907bd6ad9da3
+built: 2027-01-01T13:49Z
+workflow: .github/workflows/build.yml@refs/heads/main
+verify: gh attestation verify oci://ghcr.io/pragmatrans/hermes-image:v1.1.2-tools21 --repo pragmatrans/hermes-image
