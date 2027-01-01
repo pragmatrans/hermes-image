@@ -16,7 +16,36 @@
 
 ## Список
 
-### 0001-cron-jobs-parse-retry.patch
+### 0001-cron-executions-retention.patch (tools20, 01.01.2027)
+
+`cron/executions.py`: `MAX_TERMINAL_EXECUTIONS` 1000 → **100000** (лише запобіжна стеля) і новe
+`EXECUTION_RETENTION_DAYS = 30`; у `_prune_unlocked()` після наявного LIMIT/OFFSET-видалення
+додане видалення термінальних рядків за віком (по `COALESCE(finished_at, claimed_at, started_at)`).
+
+**Навіщо.** При ~1600 запусках/добу стеля 1000 = вікно ~15 год: `cron-audit` не бачить повних
+24 год і «0 падінь за 24 год» стає хибним. Очікування: ~48k рядків/30 днів (~десятки МБ).
+
+**Тест:** `_initialize_schema(':memory:')` + 5 рядків (старі/нові terminal, старий running) →
+лишаються `new_term` і `old_running`.
+
+### 0002-cron-interval-anchor.patch (tools20, 01.01.2027)
+
+`cron/jobs.py` + `cron/extra_fire.py`: `compute_next_run(..., anchor=)` — для `kind: interval`
+наступний слот рахується від **scheduled-слоту** (`anchor`), а не від часу запуску; пропущені
+слоти перестрибуються на перший майбутній кратний (без burst). `anchor` передають:
+`extra_fire.claim_slot`/`settle` (pre-run), `claim_job_for_fire` (дубль-occurrence),
+`advance_next_runs` (batch pre-run). `_advance_after_run` для interval не перераховує слот,
+якщо pre-run уже поставив майбутній (лише коли він минув/відсутній).
+
+**Навіщо.** `every 5m` фактично 6.0, `15m`→16.0, `30m`→31.0, `60m`→61.0, `180m`→181.0 хв:
+кожне запізнення тікера додавалось до наступного слоту. `cron`-вирази не змінюються
+(прив'язані до wall-clock); перший слот новачка (без anchor) — як було.
+
+**Тест:** `compute_next_run` з anchor (`12:42:56`→`12:47:56` при запуску `12:43:55.9`; 60m/180m;
+пропуск 2 днів → перший майбутній кратний; DST Парижа; `cron 15 3 * * *` без змін) +
+`_advance_after_run`/`claim_slot`/`settle`.
+
+### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 
 `cron/jobs.py`: `_parse_jobs_file` робить до 4 спроб читання з паузами 150/300/450/600 мс, якщо
 файл прочитався порожнім, і лише потім здається.
@@ -28,5 +57,6 @@ Docker Desktop на macOS, будь-яка мережева ФС). Читач л
 Реальний випадок: 17.11.2026, 88 хвилин тиші, 91 помилка поспіль.
 
 **Статус тексту.** На маку причина вже усунена фізично (стан cron переїхав на ext4-том), на VPS
-ext4 і так — тобто патч є **страховкою**, а не активним лікуванням. Якщо Slack/Python-парсер
-колись отримає власний ретрай в upstream — патч прибрати.
+ext4 і так — тобто патч є **страховкою**, а не активним лікуванням. У 0.23 запис `jobs.json`
+атомарний (mkstemp→fsync→os.replace), тому патч лежить в attic. Якщо колись повернемось на
+0.22.x — повернути з attic у patches/.

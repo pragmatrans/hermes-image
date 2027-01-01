@@ -22,7 +22,7 @@
 #
 # No config here on purpose: /opt/data is a volume and config lives in git snapshots
 # (scripts/zriz.sh), not in image layers.
-ARG BASE=nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
+ARG BASE=nousresearch/hermes-agent:v1.1.2@sha256:9f8dd7b15c93167a77a9fc0b72eca822d1ff35c322f5cdd0381c3bb18ca3d312
 FROM ${BASE}
 
 USER root
@@ -212,6 +212,13 @@ RUN set -eux; \
 # скрипти скілів додають цю теку в sys.path ЛИШЕ якщо вона існує. Порожня — нічого не тягне.
 RUN mkdir -p /opt/hermes/pylib
 
+# pysmb + smbprotocol (tools20): 28.12.2026 ставив руками в контейнері, щоб читати SMB-шару
+# роутера (SSD512: /entware, /jffs_backup) — у sealed venv їх немає. Дешевше вшар, ніж щоразу
+# pip install у --user. Перевірка — імпортом із тим самим sys.path, що роблять скрипти.
+RUN set -eux; \
+    uv pip install --target /opt/hermes/pylib --python /opt/hermes/.venv/bin/python pysmb smbprotocol; \
+    /opt/hermes/.venv/bin/python -c 'import sys; sys.path.insert(0, "/opt/hermes/pylib"); import smb, smbclient, smbprotocol; print("pylib: pysmb+smbprotocol ok")'
+
 # local-knowledge: bundled-плагін (kind backend → Hermes вантажить його без запису в
 # plugins.enabled) + копія notes_index.py поруч. Порядок пошуку індексу: LOCAL_KNOWLEDGE_INDEX →
 # /opt/data/scripts/notes_index.py (том, хот-фікс без перезбірки) → вбудована копія. Так
@@ -233,6 +240,27 @@ RUN set -eux; \
     cd /opt/hermes && /opt/hermes/.venv/bin/python -m py_compile \
         /opt/hermes/plugins/senior-advisor/__init__.py; \
     cd /opt/hermes && /opt/hermes/.venv/bin/python -c 'from pathlib import Path; from hermes_cli.plugins_manifest import parse_manifest_file, manifest_key; from hermes_cli.plugins_discovery import gate_manifest; p=Path("/opt/hermes/plugins/senior-advisor"); m=parse_manifest_file(p/"plugin.yaml", p, "bundled", ""); assert m and m.kind=="backend" and m.name=="senior-advisor", m; g=gate_manifest(m, set(), set(), frozenset()); assert g.action=="load_now", g; print("senior-advisor manifest ok:", manifest_key(m), g.action)'
+
+# Локальні патчі до ядра (patches/*.patch, -p1 відносно /opt/hermes). Застосовуються під час
+# збірки: --check валить білд на розбіжності з апстрімом, ast+grep ловлять «застосувалось, але
+# не туди». Список — у /etc/hermes-image-patches.txt (видно в інвентарі). Патчі, що вже прийшли
+# в апстрім, видаляти (правило в patches/README.md).
+COPY patches/ /tmp/image-patches/
+RUN set -eux; \
+    cd /opt/hermes; \
+    : > /etc/hermes-image-patches.txt; \
+    for p in /tmp/image-patches/*.patch; do \
+        [ -e "$p" ] || continue; \
+        git apply --check -p1 "$p"; \
+        git apply -p1 "$p"; \
+        basename "$p" >> /etc/hermes-image-patches.txt; \
+    done; \
+    test -s /etc/hermes-image-patches.txt; \
+    /opt/hermes/.venv/bin/python -c "import ast; [ast.parse(open('/opt/hermes/cron/'+f).read()) for f in ('jobs.py','executions.py','extra_fire.py')]"; \
+    grep -q EXECUTION_RETENTION_DAYS /opt/hermes/cron/executions.py; \
+    grep -q 'anchor: Optional\[str\] = None' /opt/hermes/cron/jobs.py; \
+    grep -q 'anchor=job.get' /opt/hermes/cron/extra_fire.py; \
+    rm -rf /tmp/image-patches
 
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
 RUN /usr/local/bin/verify-image-tools.sh
@@ -274,6 +302,7 @@ RUN set -eux; \
         || uv pip list --python /opt/hermes/.venv/bin/python 2>/dev/null | sort || true; \
       echo; \
       echo "== local patches =="; \
+      cat /etc/hermes-image-patches.txt 2>/dev/null || echo "(none)"; \
       echo; \
       echo "== bundled plugin: local-knowledge =="; \
       ls -l /opt/hermes/plugins/local-knowledge 2>/dev/null || true; \

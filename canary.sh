@@ -87,7 +87,20 @@ t yq "1" yq -r .a <<< '{"a":1}'
 t py-spy "py-spy" py-spy --version
 # tcpdump: перевіряємо, що капа NET_RAW легітимно стоїть на бінарнику (у bounding set вона є,
 # cap_add не потрібен). Реальний capture залежить від трафіку — тому тут саме капа.
-t tcpdump-cap "cap_net_raw" getcap /usr/bin/tcpdump
+# tools20: на NAS (старий Docker 1.11/DSM 6) файлові capabilities не тримаються взагалі
+# (docker load втрачає xattr, setcap → Operation not supported). Це властивість хоста, не
+# регресія тега — такий хост пропускаємо з INFO, а на звичайному хосту (Mac/VPS/CI) — cap.
+if getcap /usr/bin/tcpdump 2>/dev/null | grep -q cap_net_raw; then
+  pass tcpdump-cap "ok"
+else
+  cp /bin/true "$TMP/caprobe" 2>/dev/null && chmod 755 "$TMP/caprobe" 2>/dev/null
+  se_out="$(setcap cap_net_raw=ep "$TMP/caprobe" 2>&1)"; se_rc=$?
+  if [ $se_rc -ne 0 ] && printf '%s' "$se_out" | grep -qi 'not supported'; then
+    printf 'INFO  %-10s хост не тримає file capabilities — пропуск (%s)\n' "tcpdump-cap" "$(printf '%s' "$se_out" | head -1)"
+  else
+    fail tcpdump-cap "немає cap_net_raw на /usr/bin/tcpdump (setcap rc=$se_rc: $(printf '%s' "$se_out" | head -1))"
+  fi
+fi
 
 # --- системні -------------------------------------------------------------
 t file "text" file -b "$TMP/f.txt"
