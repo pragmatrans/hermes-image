@@ -1,0 +1,230 @@
+diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
+index 5b54e11..3cfbd85 100644
+--- a/gateway/session_ingress_media.py
++++ b/gateway/session_ingress_media.py
+@@ -813,7 +813,12 @@ def release_unheld_media(store, references, *, retain_history=True):
+     lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
+     interface handle: the held set is computed under its writer and the unlinks follow its commit,
+     skipping every path a capture published, reused or ended a lease on since the release began: an
+-    admission that committed after the held set was read held such a lease until its commit."""
++    admission that committed after the held set was read held such a lease until its commit.
++
++    Local tools22 patch: the non-WAL history scan is chunked (no snapshot), so rows UPDATEd after
++    their batch was read are re-checked under the lock from the ``msg_changes`` log (``seq0`` from
++    ``history_mentions``), and the unlinks now run inside that same write transaction (``release``)
++    before its commit."""
+     root = _media_root()
+     references = _collectable(references or (), root)
+     if not references:
+@@ -823,15 +828,22 @@ def release_unheld_media(store, references, *, retain_history=True):
+         _releases[id(touched)] = touched
+     try:
+         last_id = 0
++        seq0 = None
+         if retain_history:
+-            last_id, seen = store.admissions.history_mentions(references)
++            last_id, seen, seq0 = store.admissions.history_mentions(references)
+             references = [reference for reference in references if reference['path'] not in seen]
+             if not references:
+                 return 0
++
++        def release(candidates, held):
++            # Runs inside unheld_media's write transaction (tools22 patch): the unlinks happen
++            # before its commit, so an UPDATE cannot add a mention between the re-check and them.
++            identities = _held_file_identities(held, root)
++            return 0 if identities is None else _unlink_unheld(candidates, held, identities, touched)
++
+         found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
+-                                              media_root=str(root))
+-        identities = _held_file_identities(found.held, root)
+-        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched)
++                                              media_root=str(root), after_seq=seq0, release=release)
++        return found.released or 0
+     finally:
+         with _lease_lock:
+             del _releases[id(touched)]
+diff --git a/persistence/authority/admissions.py b/persistence/authority/admissions.py
+index 987cc88..accd14b 100644
+--- a/persistence/authority/admissions.py
++++ b/persistence/authority/admissions.py
+@@ -321,6 +321,7 @@ class UnheldMedia:
+ 
+     candidates: tuple[Mapping[str, Any], ...]
+     held: frozenset[str]
++    released: int | None = None
+ 
+ 
+ class RetryRewriteRefused(Conflict, RuntimeError):
+@@ -440,8 +441,9 @@ class AdmissionRepository(Protocol):
+         """One write: each given row re-read under the candidate predicate and, when ``session_rules.api_payloads.compacted_api_payload`` changes its payload, rewritten with it; ``payload_digest`` is untouched. Returns the rows written."""
+         ...
+ 
+-    def unheld_media(self, references: Sequence[Mapping[str, Any]], *, after_id: int, retain_history: bool, media_root: str) -> UnheldMedia:
+-        """One write transaction that writes nothing: the held paths (live admissions' media, API media of every row, live hosted prompts' documents under ``media_root``, and transcript mentions above ``after_id`` when ``retain_history``) and the given references not held."""
++    def unheld_media(self, references: Sequence[Mapping[str, Any]], *, after_id: int, retain_history: bool,
++                     media_root: str, after_seq: int | None = None, release=None) -> UnheldMedia:
++        """One write transaction that writes nothing: the held paths (live admissions' media, API media of every row, live hosted prompts' documents under ``media_root``, and transcript mentions above ``after_id`` when ``retain_history``, plus the change-log rows above ``after_seq`` under the local tools22 patch, which also runs ``release(candidates, held)`` - the unlinks - inside this transaction before its commit) and the given references not held."""
+         ...
+ 
+     def record_retired_media(self, references: Sequence[Mapping[str, Any]]) -> None:
+@@ -530,8 +532,8 @@ class AdmissionRepository(Protocol):
+         """Terminal API admissions carrying an inline image beside committed media, or a client history outside ``responses:``."""
+         ...
+ 
+-    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str]]:
+-        """One read: the highest ``messages.id`` and the reference paths a transcript row mentions by their ``<sha256>/<name>`` tail, raw or JSON-escaped."""
++    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str], int | None]:
++        """One read: the highest ``messages.id``, the reference paths a transcript row mentions by their ``<sha256>/<name>`` tail, raw or JSON-escaped, and the change-log cursor (``msg_changes.seq``, None when the read was a true snapshot - local tools22 patch)."""
+         ...
+ 
+     def settled_media(self) -> builtins.list[Sequence[Mapping[str, Any]]]:
+diff --git a/persistence/sqlite/authority/_admission_media.py b/persistence/sqlite/authority/_admission_media.py
+index 0041718..f778e41 100644
+--- a/persistence/sqlite/authority/_admission_media.py
++++ b/persistence/sqlite/authority/_admission_media.py
+@@ -114,8 +114,60 @@ def _history_mentions_chunked(conn, references, *, upto_id):
+     return mentioned
+ 
+ 
++# Local patch (hermes-image, tools22): UPDATE guard for the chunked scan. The chunked scan reads
++# ``messages`` in separate statements, so a row it has already passed can be UPDATEd to mention a
++# media path afterwards — ``after_id`` only sees rows inserted after the watermark. A trigger on
++# ``messages`` content updates appends ``msg_id`` here and the under-lock re-check reads the rows
++# with ``seq > seq0``. INSERT needs no trigger (its id is above the watermark, ``after_id`` covers
++# it); DELETE cannot add a mention. The log is never pruned: content updates are rare, so the table
++# stays tiny, and pruning by one scan's ``seq0`` could drop entries a concurrent scan still needs.
++_MEDIA_CHANGE_LOG_READY = set()
++_MEDIA_CHANGE_LOG_DDL = (
++    'CREATE TABLE IF NOT EXISTS msg_changes ('
++    'seq INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER NOT NULL)',
++    'CREATE TRIGGER IF NOT EXISTS messages_media_change AFTER UPDATE OF id, content ON messages '
++    'BEGIN INSERT INTO msg_changes (msg_id) VALUES (NEW.id); END',
++)
++
++
++def _ensure_media_change_log(holder):
++    """Local patch (hermes-image, tools22): create the change log + trigger once per db path."""
++    key = str(holder.db_path)
++    if key in _MEDIA_CHANGE_LOG_READY:
++        return
++
++    def create(conn):
++        for statement in _MEDIA_CHANGE_LOG_DDL:
++            conn.execute(statement)
++
++    holder._execute_write(create)
++    _MEDIA_CHANGE_LOG_READY.add(key)
++
++
++def _history_mentions_changed(conn, references, after_seq):
++    """Local patch (hermes-image, tools22): the same mention test over the rows the change log
++    recorded after ``after_seq`` (``msg_changes.seq``): UPDATEs of rows the chunked scan may have
++    read before the change. ``CROSS JOIN`` keeps ``msg_changes`` as the driving table."""
++    needles, prefixes = _mention_needles(references)
++    mentioned = set()
++    rows = conn.execute(
++        'SELECT m.content FROM msg_changes c CROSS JOIN messages m ON m.id = c.msg_id '
++        'WHERE c.seq > ?', (after_seq,)).fetchall()
++    for (content,) in rows:
++        text = content.decode('utf-8', 'replace') if isinstance(content, bytes) else str(content)
++        if not any(prefix in text for prefix in prefixes):
++            continue
++        mentioned.update(raw for needle, raw in needles.items() if needle in text)
++    return mentioned
++
++
+ def history_mentions(holder, references):
+-    """``(watermark, mentioned)``: the highest ``messages.id`` and the mentioned paths, from one read snapshot."""
++    """``(watermark, mentioned, seq0)``: the highest ``messages.id``, the mentioned paths and the change-log cursor.
++
++    Local patch (hermes-image, tools22): ``seq0`` (``msg_changes.seq`` before the chunked scan) is
++    handed to ``unheld_media(after_seq=seq0)`` so rows UPDATEd after their batch was read are
++    re-checked under the writer lock. The WAL/read-only path keeps its snapshot and answers None.
++    """
+     if getattr(holder, '_wal_active', False) or getattr(holder, 'read_only', False):
+         with holder._read_ctx() as conn:
+             conn.execute('BEGIN')  # one snapshot: the id watermark and the scan agree
+@@ -125,28 +177,39 @@ def history_mentions(holder, references):
+             finally:
+                 if conn.in_transaction:
+                     conn.execute('ROLLBACK')
+-        return last_id, seen
++        return last_id, seen, None
+     # Local patch (hermes-image): non-WAL. Every read goes through the writer connection under
+     # the in-process writer mutex, so the scan must not use holder._read_ctx(): a private
+     # read-only connection reads the watermark and the batches on its own. Rows inserted after
+     # the watermark are still re-checked under the writer lock (unheld_media(after_id=last_id)).
++    _ensure_media_change_log(holder)
+     conn = sqlite3.connect(f'file:{quote(str(holder.db_path))}?mode=ro', uri=True, timeout=5.0)
+     try:
+         conn.execute('PRAGMA query_only = ON')
++        seq0 = conn.execute('SELECT COALESCE(MAX(seq), 0) FROM msg_changes').fetchone()[0]
+         last_id = conn.execute('SELECT coalesce(max(id), 0) FROM messages').fetchone()[0]
+         seen = _history_mentions_chunked(conn, references, upto_id=last_id)
+     finally:
+         conn.close()
+-    return last_id, seen
++    return last_id, seen, seq0
++
+ 
++def unheld_media(holder, references, *, after_id, retain_history, media_root, after_seq=None, release=None):
++    """``(candidates, held, released)`` under the writer: a new admission cannot commit while the held set is computed.
+ 
+-def unheld_media(holder, references, *, after_id, retain_history, media_root):
+-    """``(candidates, held)`` under the writer: a new admission cannot commit while the held set is computed."""
++    Local patch (hermes-image, tools22): ``after_seq`` re-checks the rows the change log recorded
++    after the chunked scan's ``seq0``; ``release(candidates, held)`` runs inside this transaction,
++    before its commit, so an UPDATE adding a mention cannot land between the re-check and the unlink.
++    """
+     def collect(conn):
+         held = _held_media_paths(conn, media_root)
+         if retain_history:
+             held |= _history_mentions(conn, references, after_id=after_id)
+-        return [reference for reference in references if reference['path'] not in held], held
++            if after_seq is not None:
++                held |= _history_mentions_changed(conn, references, after_seq)
++        candidates = [reference for reference in references if reference['path'] not in held]
++        released = None if release is None else release(candidates, held)
++        return candidates, held, released
+     return holder._execute_write(collect)
+ 
+ 
+diff --git a/persistence/sqlite/authority/admissions.py b/persistence/sqlite/authority/admissions.py
+index b32fc3f..ac45cf7 100644
+--- a/persistence/sqlite/authority/admissions.py
++++ b/persistence/sqlite/authority/admissions.py
+@@ -185,14 +185,16 @@ class SQLiteAdmissionRepository:
+             return owner.compact_api_payloads(self._store.holder(), list(admission_ids))
+ 
+     def unheld_media(self, references: Sequence[Mapping[str, Any]], *, after_id: int, retain_history: bool,
+-                     media_root: str) -> UnheldMedia:
++                     media_root: str, after_seq: int | None = None, release=None) -> UnheldMedia:
+         try:
+             with refused():
+-                candidates, held = media.unheld_media(self._store.holder(), list(references), after_id=after_id,
+-                                                      retain_history=retain_history, media_root=media_root)
++                candidates, held, released = media.unheld_media(
++                    self._store.holder(), list(references), after_id=after_id,
++                    retain_history=retain_history, media_root=media_root,
++                    after_seq=after_seq, release=release)
+         except (KeyError, TypeError) as exc:  # a stored media reference without a path
+             raise PermanentStoreError(f"admission media reference is corrupt: {exc!r}") from exc
+-        return UnheldMedia(candidates=tuple(candidates), held=frozenset(held))
++        return UnheldMedia(candidates=tuple(candidates), held=frozenset(held), released=released)
+ 
+     def record_retired_media(self, references: Sequence[Mapping[str, Any]]) -> None:
+         with refused():
+@@ -299,10 +301,10 @@ class SQLiteAdmissionRepository:
+         with refused():
+             return owner.api_compaction_candidates(self._store.holder())
+ 
+-    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str]]:
++    def history_mentions(self, references: Sequence[Mapping[str, Any]]) -> tuple[int, frozenset[str], int | None]:
+         with refused():
+-            watermark, mentioned = media.history_mentions(self._store.holder(), list(references))
+-        return watermark, frozenset(mentioned)
++            watermark, mentioned, seq0 = media.history_mentions(self._store.holder(), list(references))
++        return watermark, frozenset(mentioned), seq0
+ 
+     def settled_media(self) -> builtins.list[Sequence[Mapping[str, Any]]]:
+         with refused():

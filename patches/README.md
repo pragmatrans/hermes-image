@@ -69,6 +69,35 @@ WAL/read_only-холдери лишаються на старому шляху (
 `_history_mentions_chunked`; `history_mentions()` з fake-холдером → watermark той самий;
 cold-замір батчів; writer-коміт під час скану.
 
+### 0004-media-mentions-update-race.patch (tools22, 01.01.2027)
+
+Закриває UPDATE-гонку, яку лишив chunked-скан 0003 (знайдено ревʼю Claude Sonnet 5.6): рядок
+`id ≤ watermark`, просканований у своєму батчі, міг отримати `UPDATE content` із media-ref після
+батча — `after_id` такого не бачить (лише нові id) → медіа могли видалити попри згадку.
+
+- `persistence/sqlite/authority/_admission_media.py`: таблиця `msg_changes(seq INTEGER PRIMARY KEY
+  AUTOINCREMENT, msg_id INTEGER NOT NULL)` + тригер `messages_media_change AFTER UPDATE OF id,
+  content ON messages` (INSERT не логуємо: нові id ловить `after_id`; DELETE нічого не додає;
+  таблиця не чиститься — content-оновлень мало); `_ensure_media_change_log()` (writer, раз на
+  db path); `history_mentions()` у non-WAL читає `seq0 = COALESCE(MAX(seq),0)` до батчів і
+  повертає `(watermark, mentioned, seq0)` (WAL/read-only → `seq0=None`, там справжній snapshot);
+  `_history_mentions_changed()` = той самий needle-матчер по
+  `SELECT m.content FROM msg_changes c CROSS JOIN messages m ON m.id=c.msg_id WHERE c.seq>?`;
+  `unheld_media(..., after_seq=, release=)`: post-check під writer-локом + `release(candidates, held)`
+  ВСЕРЕДИНІ тієї самої `BEGIN IMMEDIATE` транзакції (анклінк до COMMIT).
+- `persistence/sqlite/authority/admissions.py` + `persistence/authority/admissions.py`: прокидання
+  нових параметрів; `UnheldMedia.released: int | None = None`; докстрінги.
+- `gateway/session_ingress_media.py::release_unheld_media`: приймає `(last_id, seen, seq0)`,
+  передає `after_seq=seq0` і callback `release` (identities + `_unlink_unheld`) → анлінки тепер
+  до COMMIT, а не після.
+
+**Тест (копія VPS state.db, 559 МБ):** перший виклик створює table+trigger; `UPDATE timestamp`
+не логується; `UPDATE content` після seq0 → рядок логу; `unheld_media(after_seq=0)` бачить
+оновлений ref як held, чистий ref — candidate; callback бачить `in_transaction=True`; DELETE не
+логує; при `DROP TABLE msg_changes` → OperationalError, `release` не викликається (нічого не
+видалено); `_ensure` перестворює таблицю; два паралельні release-потоки — ok; порожня база —
+wm=0/seq0=0. `ast.parse` + імпорт `gateway.session_ingress_media` ок.
+
 ### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 
 `cron/jobs.py`: `_parse_jobs_file` робить до 4 спроб читання з паузами 150/300/450/600 мс, якщо

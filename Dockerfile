@@ -258,6 +258,7 @@ RUN set -eux; \
     test -s /etc/hermes-image-patches.txt; \
     /opt/hermes/.venv/bin/python -c "import ast; [ast.parse(open('/opt/hermes/cron/'+f).read()) for f in ('jobs.py','executions.py','extra_fire.py')]"; \
     /opt/hermes/.venv/bin/python -c "import ast; ast.parse(open('/opt/hermes/persistence/sqlite/authority/_admission_media.py').read())"; \
+    /opt/hermes/.venv/bin/python -c "import ast; [ast.parse(open('/opt/hermes/'+f).read()) for f in ('persistence/sqlite/authority/admissions.py','persistence/authority/admissions.py','gateway/session_ingress_media.py')]"; \
     grep -q EXECUTION_RETENTION_DAYS /opt/hermes/cron/executions.py; \
     grep -q 'anchor: Optional\[str\] = None' /opt/hermes/cron/jobs.py; \
     grep -q 'anchor=self.next_run' /opt/hermes/cron/jobs.py; \
@@ -265,6 +266,10 @@ RUN set -eux; \
     grep -q 'anchor=job.get' /opt/hermes/cron/extra_fire.py; \
     grep -q _history_mentions_chunked /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
     grep -q 'PRAGMA query_only' /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
+    grep -q _history_mentions_changed /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
+    grep -q msg_changes /opt/hermes/persistence/sqlite/authority/_admission_media.py; \
+    grep -q 'after_seq' /opt/hermes/gateway/session_ingress_media.py; \
+    grep -q 'released: int | None = None' /opt/hermes/persistence/authority/admissions.py; \
     rm -rf /tmp/image-patches
 
 # Пари «пакет → бінарник» і регресійні проби: збірка падає, якщо зламався не тул, а сама проба.
