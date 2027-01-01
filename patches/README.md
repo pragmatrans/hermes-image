@@ -28,22 +28,26 @@
 **Тест:** `_initialize_schema(':memory:')` + 5 рядків (старі/нові terminal, старий running) →
 лишаються `new_term` і `old_running`.
 
-### 0002-cron-interval-anchor.patch (tools20, 01.01.2027)
+### 0002-cron-interval-anchor.patch (tools20, 01.01.2027; виправлено в tools20b)
 
 `cron/jobs.py` + `cron/extra_fire.py`: `compute_next_run(..., anchor=)` — для `kind: interval`
 наступний слот рахується від **scheduled-слоту** (`anchor`), а не від часу запуску; пропущені
-слоти перестрибуються на перший майбутній кратний (без burst). `anchor` передають:
-`extra_fire.claim_slot`/`settle` (pre-run), `claim_job_for_fire` (дубль-occurrence),
-`advance_next_runs` (batch pre-run). `_advance_after_run` для interval не перераховує слот,
-якщо pre-run уже поставив майбутній (лише коли він минув/відсутній).
+слоти перестрибкуються на перший майбутній кратний (без burst). `anchor` передають:
+`extra_fire.claim_slot`/`settle`, `claim_job_for_fire` (дубль-occurrence), `advance_next_runs`,
+`_DueJob.recompute_next()` (fast-forward/catch-up). `_advance_after_run` для interval не
+перераховує слот, якщо pre-run уже поставив майбутній (лише коли він минув/відсутній).
 
-**Навіщо.** `every 5m` фактично 6.0, `15m`→16.0, `30m`→31.0, `60m`→61.0, `180m`→181.0 хв:
-кожне запізнення тікера додавалось до наступного слоту. `cron`-вирази не змінюються
-(прив'язані до wall-clock); перший слот новачка (без anchor) — як було.
+**Правило подвійного кроку (баг tools20 → виправлено в tools20b).** Tick спершу робить
+`advance_next_runs` (anchor=due-слот → наступний слот), потім `claim_slot`; якщо обидва
+анкорять на вже переставлений `next_run_at`, крок подвоюється (5m→10m, 2m→4m — спостерігалось
+на маку 01.01 14:10). Тому `advance_next_runs` і `claim_slot` рухають interval-слот ЛИШЕ коли
+`next_run_at <= now` (due); якщо він уже в майбутньому — лишають як є. `fast_forward_missed`
+теж анкориться від старого слоту (не now+interval).
 
 **Тест:** `compute_next_run` з anchor (`12:42:56`→`12:47:56` при запуску `12:43:55.9`; 60m/180m;
 пропуск 2 днів → перший майбутній кратний; DST Парижа; `cron 15 3 * * *` без змін) +
-`_advance_after_run`/`claim_slot`/`settle`.
+`_advance_after_run`/`claim_slot`/`settle` + симуляція tick-пайплайна: due-слот 14:03:27.76,
+запуск 14:04:27.75: pre-advance → 14:08:27.76, claim_slot не зсуває, after_run не зсуває.
 
 ### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 

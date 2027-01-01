@@ -259,6 +259,8 @@ RUN set -eux; \
     /opt/hermes/.venv/bin/python -c "import ast; [ast.parse(open('/opt/hermes/cron/'+f).read()) for f in ('jobs.py','executions.py','extra_fire.py')]"; \
     grep -q EXECUTION_RETENTION_DAYS /opt/hermes/cron/executions.py; \
     grep -q 'anchor: Optional\[str\] = None' /opt/hermes/cron/jobs.py; \
+    grep -q 'anchor=self.next_run' /opt/hermes/cron/jobs.py; \
+    grep -q '_parse_aware(anchor)' /opt/hermes/cron/extra_fire.py; \
     grep -q 'anchor=job.get' /opt/hermes/cron/extra_fire.py; \
     rm -rf /tmp/image-patches
 

@@ -1,19 +1,31 @@
 diff --git a/cron/extra_fire.py b/cron/extra_fire.py
-index aa32051..40dc975 100644
+index aa32051..fc1d07c 100644
 --- a/cron/extra_fire.py
 +++ b/cron/extra_fire.py
-@@ -65,7 +65,9 @@ def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_ma
+@@ -65,9 +65,19 @@ def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_ma
      if slot := pending_slot(job, now, manual_fire):
          stamp_claim(job, slot)
      elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
 -        nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))
+-        if nxt:
+-            job["next_run_at"] = nxt
 +        # Local patch (hermes-image): anchor the interval grid on the slot that was due.
-+        nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"),
-+                               anchor=job.get("next_run_at"))
-         if nxt:
-             job["next_run_at"] = nxt
++        # The tick's pre-run advance (advance_next_runs) may already have put next_run_at on the
++        # grid (future) — re-anchoring on that future value would skip a whole slot, so only a
++        # due (<= now) interval slot is advanced here.
++        from cron.jobs import _parse_aware
++        anchor = job.get("next_run_at")
++        anchor_dt = _parse_aware(anchor) if anchor else None
++        if not (job.get("schedule", {}).get("kind") == "interval"
++                and anchor_dt is not None and anchor_dt > now):
++            nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"),
++                                   anchor=anchor)
++            if nxt:
++                job["next_run_at"] = nxt
      return undo
-@@ -134,4 +136,5 @@ def settle(job: dict[str, Any], now: str) -> None:
+ 
+ 
+@@ -134,4 +144,5 @@ def settle(job: dict[str, Any], now: str) -> None:
          job["next_run_at"] = now
      else:
          job["next_run_at"] = compute_next_run(
@@ -21,7 +33,7 @@ index aa32051..40dc975 100644
 +            job["schedule"], now, timezone=job.get("timezone"),
 +            anchor=job.get("next_run_at")) or job.get("next_run_at")
 diff --git a/cron/jobs.py b/cron/jobs.py
-index 7d2eaa9..829892e 100644
+index 7d2eaa9..a73a7b7 100644
 --- a/cron/jobs.py
 +++ b/cron/jobs.py
 @@ -1200,12 +1200,18 @@ def get_timezone_migration_catchup_stats() -> dict[str, Any]:
@@ -83,17 +95,28 @@ index 7d2eaa9..829892e 100644
      if job["next_run_at"] is not None:
          if job.get("state") != "paused":
              job["state"] = "scheduled"
-@@ -2715,7 +2739,8 @@ def advance_next_runs(job_ids) -> int:
+@@ -2714,8 +2738,19 @@ def advance_next_runs(job_ids) -> int:
+                 or extra_fire.queued(job)  # the claim restores its slot; advancing erases the intent
              ):
                  continue
++            anchor = job.get("next_run_at")
++            anchor_dt = _parse_aware(anchor) if anchor else None
++            now_dt = _parse_aware(now)
++            if (
++                job.get("schedule", {}).get("kind") == "interval"
++                and anchor_dt is not None and now_dt is not None and anchor_dt > now_dt
++            ):
++                # Local patch (hermes-image): an interval next_run_at already in the future has
++                # been put on the anchor grid by this occurrence's fast-forward/claim — advancing
++                # it again would skip a whole slot.
++                continue
              new_next = compute_next_run(
 -                job["schedule"], now, timezone=job.get("timezone"))
-+                job["schedule"], now, timezone=job.get("timezone"),
-+                anchor=job.get("next_run_at"))
++                job["schedule"], now, timezone=job.get("timezone"), anchor=anchor)
              if new_next and new_next != job.get("next_run_at"):
                  job["next_run_at"] = new_next
                  advanced += 1
-@@ -2791,7 +2816,8 @@ def claim_job_for_fire(
+@@ -2791,7 +2826,8 @@ def claim_job_for_fire(
          if instant and completed_occurrence(job, instant):
              if job.get("schedule", {}).get("kind") in {"cron", "interval"}:
                  nxt = compute_next_run(
@@ -103,3 +126,15 @@ index 7d2eaa9..829892e 100644
                  if nxt:
                      job["next_run_at"] = nxt
                      save_jobs(jobs)
+@@ -3022,8 +3058,10 @@ class _DueJob:
+         return self.job.get("name", self.job.get("id", "?"))
+ 
+     def recompute_next(self) -> Optional[str]:
++        # Local patch (hermes-image): for interval, keep the grid — anchor on the stored slot.
+         return compute_next_run(
+-            self.schedule, self.scan.now.isoformat(), timezone=self.job.get("timezone"))
++            self.schedule, self.scan.now.isoformat(), timezone=self.job.get("timezone"),
++            anchor=self.next_run)
+ 
+ 
+ def _repair_timezone_shifted_cron(d: _DueJob) -> bool:
