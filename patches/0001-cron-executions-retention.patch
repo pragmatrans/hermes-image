@@ -1,5 +1,5 @@
 diff --git a/cron/executions.py b/cron/executions.py
-index dd2b4be..30f75b8 100644
+index 43cb8c3..f937a60 100644
 --- a/cron/executions.py
 +++ b/cron/executions.py
 @@ -15,7 +15,7 @@ import threading
@@ -21,13 +21,13 @@ index dd2b4be..30f75b8 100644
 +# ~1600 runs/day is a ~15h window — `cron-audit` could not see a full 24h. Terminal rows
 +# older than this many days are pruned; the row cap stays only as a safety ceiling.
 +EXECUTION_RETENTION_DAYS = 30
- HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
- # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
- LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
-@@ -250,6 +254,15 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
-            )""",
-         (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
-     )
+ # Rows a job that still recurs keeps even when busier jobs fill the whole ledger. Deleted and one-time jobs get no such
+ # share, so the ledger stays within MAX_TERMINAL_EXECUTIONS + this * recurring jobs.
+ RETAINED_PER_RECURRING_JOB = 30
+@@ -259,6 +263,15 @@ def _recurring_job_ids() -> Optional[list[str]]:
+ 
+ 
+ def _prune_unlocked(conn: sqlite3.Connection) -> None:
 +    # Local patch (hermes-image): retention by age — terminal rows older than
 +    # EXECUTION_RETENTION_DAYS go regardless of the row cap (the cap only bounds a burst).
 +    cutoff = (_hermes_now() - timedelta(days=EXECUTION_RETENTION_DAYS)).isoformat()
@@ -37,6 +37,6 @@ index dd2b4be..30f75b8 100644
 +              AND julianday(COALESCE(finished_at, claimed_at, started_at)) < julianday(?)""",
 +        (cutoff,),
 +    )
- 
- 
- def create_execution(
+     # Newest first by finish time: a long run that just finished outlives rows claimed after it.
+     newest = ("julianday(finished_at) DESC, finished_at DESC, julianday(claimed_at) DESC, claimed_at DESC, id DESC")
+     extra = conn.execute(

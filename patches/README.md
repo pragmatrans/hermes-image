@@ -49,70 +49,35 @@
 `_advance_after_run`/`claim_slot`/`settle` + симуляція tick-пайплайна: due-слот 14:03:27.76,
 запуск 14:04:27.75: pre-advance → 14:08:27.76, claim_slot не зсуває, after_run не зсуває.
 
-### 0003-admission-media-chunked-mentions.patch (tools21, 01.01.2027)
+### 0003-media-mentions-chunked-race.patch (tools21–24, 01.01.2027; зведено 01.01 під базу v1.1.3)
 
-`persistence/sqlite/authority/_admission_media.py`: `history_mentions()` у не-WAL режимі більше
-не йде через `holder._read_ctx()` (там лише writer-конект під in-process writer-мутексом). Замість
-цього — приватний read-only конект (`file:…?mode=ro`, `PRAGMA query_only=ON`): watermark
-`max(id)` одним запитом, далі скан батчами по 500 рядків (`WHERE id>? AND id<=? ORDER BY id
-LIMIT 500`, autocommit, `_history_mentions_chunked`) з тим самим `instr`-тестом у Python.
-WAL/read_only-холдери лишаються на старому шляху (`_read_ctx`). `unheld_media(after_id=watermark)`
-під локом не змінювався — і так перевіряє лише нові рядки.
+Був трьома патчами (0003 chunked-скан + 0004 UPDATE-гонка + 0005 fail-closed guard) — зведено в один,
+бо upstream v1.1.3 переписав `history_mentions()` (прибрав chunked-шлях, лишив один read-snapshot).
+У v1.1.3 знову лише гілка `holder._read_ctx()`: у DELETE-режимі (а у нас `state.db` — delete і на
+маку, і на VPS) це writer-конект під writer-мутексом на весь холодний скан (10 с на 233–559 МБ).
+Тому:
 
-**Навіщо.** На VPS `state.db` 559 МБ: скан теплий 0.43 с, холодний 12.8 с; у DELETE-режимі скан
-тримав writer-мутекс 10.5–10.8 с (5 разів за тиждень `writer mutex unavailable`, claim сесії
-відкладався). Тепер writer-мутекс не задіюється; SHARED-лок SQLite на батч; writer-коміт
-проходить між батчами (замір на копії: старий шлях — коміт чекав 3.87 с; chunked — 0.010–0.017 с;
-макс. батч 0.13 с на холодній; семантика: 40 рефів → однакова множина 30 згадок).
-
-**Тест:** на копії VPS-бази (скрипт у notes/чернетках мака): old `_history_mentions` ==
-`_history_mentions_chunked`; `history_mentions()` з fake-холдером → watermark той самий;
-cold-замір батчів; writer-коміт під час скану.
-
-### 0004-media-mentions-update-race.patch (tools22, 01.01.2027)
-
-Закриває UPDATE-гонку, яку лишив chunked-скан 0003 (знайдено ревʼю Claude Sonnet 5.6): рядок
-`id ≤ watermark`, просканований у своєму батчі, міг отримати `UPDATE content` із media-ref після
-батча — `after_id` такого не бачить (лише нові id) → медіа могли видалити попри згадку.
-
-- `persistence/sqlite/authority/_admission_media.py`: таблиця `msg_changes(seq INTEGER PRIMARY KEY
-  AUTOINCREMENT, msg_id INTEGER NOT NULL)` + тригер `messages_media_change AFTER UPDATE OF id,
-  content ON messages` (INSERT не логуємо: нові id ловить `after_id`; DELETE нічого не додає;
-  таблиця не чиститься — content-оновлень мало); `_ensure_media_change_log()` (writer, раз на
-  db path); `history_mentions()` у non-WAL читає `seq0 = COALESCE(MAX(seq),0)` до батчів і
-  повертає `(watermark, mentioned, seq0)` (WAL/read-only → `seq0=None`, там справжній snapshot);
-  `_history_mentions_changed()` = той самий needle-матчер по
-  `SELECT m.content FROM msg_changes c CROSS JOIN messages m ON m.id=c.msg_id WHERE c.seq>?`;
-  `unheld_media(..., after_seq=, release=)`: post-check під writer-локом + `release(candidates, held)`
-  ВСЕРЕДИНІ тієї самої `BEGIN IMMEDIATE` транзакції (анклінк до COMMIT).
+- `persistence/sqlite/authority/_admission_media.py`: не-WAL шлях — приватний read-only конект
+  (`file:…?mode=ro`, `PRAGMA query_only=ON`), watermark `max(id)` + скан батчами по 500
+  (`_history_mentions_chunked`) без writer-мутекса (WAL/read_only лишаються на snapshot upstream).
+  Плюс UPDATE-guard: `msg_changes(seq AUTOINCREMENT, msg_id)` + тригер
+  `messages_media_change AFTER UPDATE OF id, content ON messages` (INSERT ловить `after_id`, DELETE
+  нічого не додає; лог не чиститься); `history_mentions()` повертає `(watermark, mentioned, seq0)`
+  (WAL/read-only → `seq0=None`); `unheld_media(..., after_seq=, release=)` під writer-локом
+  перевіряє `_history_mentions_changed` (CROSS JOIN `msg_changes` → `messages`), виконує
+  `release(candidates, held)` (анлінки) ВСЕРЕДИНІ тієї ж `BEGIN IMMEDIATE` транзакції; перед
+  `after_seq`-гілкою fail-closed перевірка тригера в `sqlite_master` (нема → кеш скинуто,
+  `RuntimeError('media change trigger missing: messages_media_change')`).
 - `persistence/sqlite/authority/admissions.py` + `persistence/authority/admissions.py`: прокидання
   нових параметрів; `UnheldMedia.released: int | None = None`; докстрінги.
-- `gateway/session_ingress_media.py::release_unheld_media`: приймає `(last_id, seen, seq0)`,
-  передає `after_seq=seq0` і callback `release` (identities + `_unlink_unheld`) → анлінки тепер
-  до COMMIT, а не після.
+- `gateway/session_ingress_media.py::release_unheld_media`: `(last_id, seen, seq0)`, `after_seq=seq0`,
+  callback `release` (identities + `_unlink_unheld`) — анлінки до COMMIT.
 
-**Тест (копія VPS state.db, 559 МБ):** перший виклик створює table+trigger; `UPDATE timestamp`
-не логується; `UPDATE content` після seq0 → рядок логу; `unheld_media(after_seq=0)` бачить
-оновлений ref як held, чистий ref — candidate; callback бачить `in_transaction=True`; DELETE не
-логує; при `DROP TABLE msg_changes` → OperationalError, `release` не викликається (нічого не
-видалено); `_ensure` перестворює таблицю; два паралельні release-потоки — ok; порожня база —
-wm=0/seq0=0. `ast.parse` + імпорт `gateway.session_ingress_media` ок.
-
-### 0005-media-change-trigger-guard.patch (tools23, 01.01.2027)
-
-Друга частина ревʼю Claude: `_MEDIA_CHANGE_LOG_READY` (per-process кеш «таблиця+тригер готові»)
-не має фейлити відкрито. Якщо міграція перестворить `messages`, тригер `messages_media_change`
-зникає, а `msg_changes` лишається — SELECT-и працюють, UPDATE-и більше не логуються.
-
-- `_admission_media.py::unheld_media.collect`, коли `after_seq is not None` (під writer-локом,
-  перед `_history_mentions_changed`):
-  `SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='messages_media_change' AND
-  tbl_name='messages'`; якщо нема — `_MEDIA_CHANGE_LOG_READY.discard(db_path)` і
-  `raise RuntimeError('media change trigger missing: messages_media_change')` → ROLLBACK, release
-  не викликається (fail closed); наступний `history_mentions` перестворює тригер (ensure).
-- Тест (копія VPS state.db): baseline ок → `DROP TRIGGER` → `unheld_media(after_seq=0)` кидає
-  RuntimeError, `release` не викликано, кеш очищено → `history_mentions` самолікує (тригер на
-  `messages`) → потік знову працює; тригер на чужій таблиці теж відхилено (`tbl_name='messages'`).
+**Тест (копія VPS state.db, 559 МБ):** перший виклик створює table+trigger; `UPDATE timestamp` не
+логується; `UPDATE content` після seq0 → рядок логу; `unheld_media(after_seq=0)` бачить оновлений ref
+як held, чистий — candidate; callback бачить `in_transaction=True`; `DROP TRIGGER` → RuntimeError,
+`release` не викликано, кеш скинуто, наступний `history_mentions` самолікує тригер; два паралельні
+release-потоки — ok; порожня база — wm=0/seq0=0; chunked == snapshot по множині згадок.
 
 ### attic: 0001-cron-jobs-parse-retry.patch (неактивний, 0.22.x)
 
